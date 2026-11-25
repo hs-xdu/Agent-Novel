@@ -32,7 +32,7 @@ def explain_error(message,diagnostic=None,memory=False):
     }.get(code,'上次请求未完成，历史记录不足以判断具体原因。' if legacy else message or '记忆尚未整理完成，或上次任务被中断。')
     settings=code in ('timeout','connection','authentication','permission','endpoint','configuration','request','output_limit','incomplete') or legacy
     next_step={'timeout':'打开模型设置，适当增加超时（例如 300 秒），保存后重试。',
-               'budget':'在详情中查看预算错误；精简必要资料或调整上下文预算后重试。',
+               'budget':'在详情中查看预计输入、可用预算及占用来源。精简正式大纲的重复内容；如需调整 .env 中 NOVEL_CONTEXT_TOKENS，请先核对模型限制并重启。不要增加输出预留来解决输入超限。',
                'output_limit':'打开模型设置，将正文思考强度调整为低或关闭，或缩短本章目标后重试；整章生成如已返回正文，可在正文审阅中查看未完成候选。',
                'incomplete':'先查看详情；如有未完成候选，可审阅后采用为草稿并手动补全。',
                'memory_review':'到“小说记忆”审阅候选和冲突，确认后重试整理记忆。',

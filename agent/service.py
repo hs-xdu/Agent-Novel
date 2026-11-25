@@ -7,6 +7,7 @@ from uuid import uuid4
 
 from llm.client import Writer
 from memory.context import build_context, build_memory_context, encode, search
+from memory.planning import build_planning_context
 from models.domain import Chapter, Document, Memory, MemoryRecord, Project, Settings, State, OutlinePreferences, ChapterPlan
 from storage.repository import Repository, ConflictError
 from llm.errors import IncompleteGeneration
@@ -88,11 +89,7 @@ class NovelService:
 
     @staticmethod
     def planning_context(state):
-        return dict(project=state.project.model_dump(),
-                    parents={k:d.approved for k,d in state.documents.items() if d.approved and (k in ('settings','main') or k.startswith('volume:'))},
-                    roadmap=state.book_plan.approved,
-                    finalized_history=[dict(number=n,summary=m.data.summary,characters=[c.model_dump() for c in m.data.characters]) for n,m in sorted(state.memories.items())],
-                    facts_note='正式分卷是计划，已定稿摘要是事实；尚未同步记忆的正文未包含，审查并不完整。' if state.memory_status!='synced' else '正式分卷是计划，定稿摘要是事实。')
+        return build_planning_context(state)
 
     async def generate_book_plan(self, pid, expected):
         async with self.operation(pid):
@@ -109,8 +106,7 @@ class NovelService:
         async with self.operation(pid):
             state = self.repo.load(pid)
             if state.version != expected: raise ConflictError('项目已更新，请重新加载')
-            data = self.planning_context(state)
-            data.update(key=key,candidate=text)
+            data = build_planning_context(state,'audit',dict(key=key,candidate=text))
             report = await self.writer.text('audit', encode(data))
             state.documents.setdefault(key, Document()).draft = text
             state.planning_reviews[key] = report
@@ -143,9 +139,6 @@ class NovelService:
             data = dict(project=state.project.model_dump(), key=key, request=idea,
                                   parents={k: state.documents[k].approved for k in parents},
                                   existing=state.documents.get(key, Document()).approved)
-            if task=='volume':
-                data['continuity'] = self.planning_context(state)
-                data['scope_rule'] = '承接前卷终点，不重复首次事件或重置人物成长；当前卷重写是替代候选，不是插入新卷。'
             if task=='outline':
                 data['chapter_goal']=state.chapter_goals.get(number,'')
                 data['previous_chapters']=[dict(number=n,summary=m.data.summary) for n,m in sorted(state.memories.items()) if n<number][-3:]
@@ -162,6 +155,10 @@ class NovelService:
                     'outline':'只规划当前一章的目标、事件顺序、参与人物、冲突和结尾悬念，不扩写成正文。',
                 }[task]
                 state.outline_preferences[key] = preference
+            if task=='volume':
+                extra={k:v for k,v in data.items() if k not in ('project','parents','existing')}
+                extra['scope_rule']='承接前卷终点，不重置人物成长；当前卷重写为替代候选。正式当前卷已包含在 parents 中。'
+                data=build_planning_context(state,'volume',extra)
             context = encode(data)
             result = (await self.writer.structured(task, context, Settings)).model_dump_json(indent=2) if task == 'settings' else await self.writer.text(task, context)
             state.planning_reviews.pop(key, None)

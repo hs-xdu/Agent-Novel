@@ -21,6 +21,9 @@ from app.model_settings import ModelSettings, SettingsStore
 from llm.client import OpenAIWriter, DemoWriter
 from models.domain import Project, Memory, OutlinePreferences
 from app.desktop_theme import STYLE
+from memory.planning import build_planning_context
+from memory.context import encode
+from memory.budget import request_cost, input_budget
 from storage.repository import Repository
 from llm.errors import ModelError
 from app.guidance import explain_error,memory_issue,chapter_checklist
@@ -193,6 +196,7 @@ class Window(QMainWindow):
         editing=QWidget(); outer=QHBoxLayout(editing); outer.setContentsMargins(12,12,12,12); self.planning_tabs.addTab(editing,'设定与大纲')
         roadmap_page=QWidget(); roadmap_layout=QVBoxLayout(roadmap_page); self.planning_tabs.addTab(roadmap_page,'全书分卷规划')
         hint=QLabel('每卷填写时间、起点、独有任务、终点及人物变化。已有大纲不会自动被替换；AI 建议先保存为候选。'); hint.setWordWrap(True); roadmap_layout.addWidget(hint)
+        self.roadmap_budget=QLabel(); self.roadmap_budget.setWordWrap(True); roadmap_layout.addWidget(self.roadmap_budget)
         self.roadmap=QPlainTextEdit(); self.roadmap.setPlaceholderText('可直接填写 Markdown 表格：\n| 卷号 | 时间范围 | 起点 | 独有任务 | 终点 | 人物变化 |\n|---|---|---|---|---|---|'); roadmap_layout.addWidget(self.roadmap,1)
         self.roadmap_state=QLabel('尚未确认规划'); self.roadmap_state.setWordWrap(True); roadmap_layout.addWidget(self.roadmap_state)
         roadmap_actions=QHBoxLayout(); roadmap_layout.addLayout(roadmap_actions)
@@ -219,6 +223,7 @@ class Window(QMainWindow):
         note=QLabel('生成结果先保存为候选。\n审阅满意后，再确认生效。'); note.setObjectName('muted'); note.setWordWrap(True); dl.addWidget(note)
         editor_panel=QWidget(); editor_layout=QVBoxLayout(editor_panel); editor_layout.setContentsMargins(8,0,0,0); doc_split.addWidget(editor_panel); doc_split.setStretchFactor(1,1)
         self.document_heading=QLabel('基础设定'); editor_layout.addWidget(self.document_heading)
+        self.audit_budget=QLabel(); self.audit_budget.setWordWrap(True); editor_layout.addWidget(self.audit_budget)
         self.document = QPlainTextEdit(); self.document.setPlaceholderText('在左侧填写要求并生成，或直接编辑内容。'); editor_layout.addWidget(self.document,1)
         row = QHBoxLayout(); editor_layout.addLayout(row)
         self.audit_button=button('检查衔接并保存候选',self.audit_current_volume,row)
@@ -305,6 +310,24 @@ class Window(QMainWindow):
         self.chapter_list.currentRowChanged.connect(self.choose_chapter)
         self.refresh_projects()
 
+    def update_planning_budget(self):
+        if not self.state:return
+        def preview(task, extra=None):
+            try:
+                data=build_planning_context(self.state,task,extra,validate=False)
+                cost=request_cost(task,encode(data));limit=input_budget()
+                coverage=data['coverage'];included=len(coverage['history_included'])
+                omitted=sum(len(v) for v in coverage['volume_sections_omitted'].values())
+                return (f'本地预计输入 {cost:,} / 可用 {limit:,} tokens' + (' · 超出预算' if cost>limit else ' · 预算内') +
+                        f'；历史摘要 {included}/{coverage["history_total"]} 条，人物合并为最新状态（性格、能力全文未附）。' +
+                        (f'分卷省略 {omitted} 个独立冲突段落，保留目标、事件、人物发展与结局。' if omitted else '')+
+                        '估算非服务商计数，未发送请求。')
+            except (ValueError,KeyError):return '无法估算：请核对正式设定及预算配置。'
+        self.roadmap_budget.setText(preview('roadmap'))
+        self.audit_budget.setVisible(self.kind.currentData()=='volume')
+        if self.kind.currentData()=='volume':
+            self.audit_budget.setText('衔接检查：'+preview('audit',dict(key=self.doc_key,candidate=self.document.toPlainText())))
+
     def next_action(self):
         if not self.state: return ('开始准备故事','先创建小说项目。')
         if self.state.memory_status!='synced':
@@ -386,7 +409,7 @@ class Window(QMainWindow):
         if not file.open(QIODevice.OpenModeFlag.WriteOnly):
             self.statusBar().showMessage('自动保存失败，请检查数据目录权限'); return
         file.write(json.dumps(self.recovery,ensure_ascii=False).encode('utf-8'))
-        if file.commit(): self.dirty = False; self.statusBar().showMessage('本地编辑缓存已自动保存（不会定稿或进入正式记忆）')
+        if file.commit(): self.update_planning_budget(); self.dirty = False; self.statusBar().showMessage('本地编辑缓存已自动保存（不会定稿或进入正式记忆）')
 
     def submit(self, action, success=None, settings=None, done=None, message='操作已完成'):
         if self.job: self.statusBar().showMessage('请等待当前任务完成'); return
@@ -509,6 +532,7 @@ class Window(QMainWindow):
         memory_label={'synced':'已同步','pending':'待更新','updating':'更新中','failed':'需重试'}[self.state.memory_status]
         self.summary.setText(f'{self.state.project.title}  ·  已定稿 {sum(bool(c.final) for c in self.state.chapters.values())} 章  ·  记忆{memory_label}')
         self.loading = False
+        self.update_planning_budget()
         self.refresh_chapter_list()
 
     def change_document(self):
@@ -534,6 +558,7 @@ class Window(QMainWindow):
         self.planning_report.setPlainText(('上次审阅记录（仅针对检查时的候选与资料，修改后需重新检查）：\n'+self.state.planning_reviews[self.doc_key]) if self.doc_key in self.state.planning_reviews else '尚未检查：展开分卷后，可检查与其他正式分卷及全书规划的衔接。')
         self.document_heading.setText(self.kind.currentText()+(' · 已有正式版本' if doc and doc.approved else ' · 候选待审阅'))
         self.document_count.setText(f'{len("".join(self.document.toPlainText().split()))} 字符')
+        self.update_planning_budget()
 
     def change_chapter(self): self.stash(); self.load_chapter()
 

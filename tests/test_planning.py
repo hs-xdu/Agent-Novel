@@ -33,7 +33,7 @@ async def test_new_volume_receives_other_volumes_and_confirmed_roadmap(setup):
     async def capture(task,context):seen.append((task,json.loads(context)));return '第二卷候选'
     service.writer.text=capture
     s=await service.generate_document(pid,s.version,'volume:2')
-    data=seen[0][1]['continuity']
+    data=seen[0][1]
     assert data['roadmap']=='第二卷秋收，第三卷过冬'
     assert '周衡已同意合作' in data['parents']['volume:1']
     assert not s.documents['volume:2'].approved

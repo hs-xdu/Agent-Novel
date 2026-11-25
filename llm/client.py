@@ -10,7 +10,7 @@ from pydantic import BaseModel, ValidationError
 import tiktoken
 
 from models.domain import Settings, Memory, ChapterPlan
-from memory.budget import request_cost, input_budget
+from memory.budget import ensure_budget
 from prompts import SYSTEM, TASKS
 from llm.errors import ModelError, transport_error, incomplete_error
 
@@ -46,9 +46,7 @@ class OpenAIWriter:
         client = self._client()
         output_limit = int(os.getenv('NOVEL_OUTPUT_TOKENS', '6000'))
         effort=self.memory_reasoning if task=='memory' else self.chapter_reasoning if task in ('chapter','rewrite') else 'auto'
-        budget = input_budget()
-        if budget < 1 or request_cost(task,context,schema,self.api_mode) > budget:
-            raise ModelError('请求超出上下文预算，请精简输入或提高上下文预算',code='budget')
+        ensure_budget(task,context,schema)
         for attempt in range(3):
             started = time.monotonic()
             try:

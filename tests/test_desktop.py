@@ -266,3 +266,11 @@ def test_warm_workspace_roadmap_cache_and_guided_navigation(window,qtbot):
     assert '#163b42' not in STYLE and '#28776e' not in STYLE
     window.state.memory_status='failed';window.state=window.repo.save(window.state,window.state.version);window.refresh()
     window.continue_button.click();assert window.tabs.currentIndex()==2
+
+
+def test_planning_budget_preview_is_local_and_has_numbers(window):
+    create(window)
+    assert '预计输入' in window.roadmap_budget.text() and '未发送请求' in window.roadmap_budget.text()
+    window.kind.setCurrentIndex(window.kind.findData('volume'))
+    assert not window.audit_budget.isHidden()
+    assert '衔接检查' in window.audit_budget.text()
