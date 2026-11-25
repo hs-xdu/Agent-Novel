@@ -55,16 +55,66 @@ class NovelService:
             text = Settings.model_validate_json(text).model_dump_json(indent=2)
         state = self._editable(pid, expected)
         doc = state.documents.setdefault(key, Document())
+        if text != doc.draft: state.planning_reviews.pop(key, None)
         changed = approve and text != doc.approved
         doc.draft = text
         if approve:
             doc.approved = text
+        if changed and (key in ('settings','main') or key.startswith('volume:')):
+            affected = int(key.split(':')[1]) if key.startswith('volume:') else 1
+            state.planning_review_from = min(state.planning_review_from or affected, affected)
+            state.planning_reviews.clear()
         if changed and key == 'settings' and any(c.final for c in state.chapters.values()):
             state.pending_from = min(n for n, c in state.chapters.items() if c.final)
             state.memory_status = 'pending'
             state.memory_candidates.clear()
             state.review_from = state.pending_from
         return self.repo.save(state, expected)
+
+    def save_book_plan(self, pid, expected, text, approve=False):
+        if not text.strip(): raise ValueError('请先填写或生成分卷规划表')
+        state = self._editable(pid, expected)
+        state.book_plan.draft = text
+        if approve and text != state.book_plan.approved:
+            state.book_plan.approved = text
+            state.planning_review_from = 1
+            state.planning_reviews.clear()
+        return self.repo.save(state, expected)
+
+    def acknowledge_planning_review(self, pid, expected):
+        state = self._editable(pid, expected)
+        state.planning_review_from = None
+        return self.repo.save(state, expected)
+
+    @staticmethod
+    def planning_context(state):
+        return dict(project=state.project.model_dump(),
+                    parents={k:d.approved for k,d in state.documents.items() if d.approved and (k in ('settings','main') or k.startswith('volume:'))},
+                    roadmap=state.book_plan.approved,
+                    finalized_history=[dict(number=n,summary=m.data.summary,characters=[c.model_dump() for c in m.data.characters]) for n,m in sorted(state.memories.items())],
+                    facts_note='正式分卷是计划，已定稿摘要是事实；尚未同步记忆的正文未包含，审查并不完整。' if state.memory_status!='synced' else '正式分卷是计划，定稿摘要是事实。')
+
+    async def generate_book_plan(self, pid, expected):
+        async with self.operation(pid):
+            state = self.repo.load(pid)
+            if state.version != expected: raise ConflictError('项目已更新，请重新加载')
+            if not state.documents.get('main') or not state.documents['main'].approved:
+                raise ValueError('请先确认全书大纲，再规划各卷职责')
+            state.book_plan.draft = await self.writer.text('roadmap', encode(self.planning_context(state)))
+            return self.repo.save(state, expected)
+
+    async def audit_volume(self, pid, expected, key, text):
+        self._key(key)
+        if not key.startswith('volume:') or not text.strip(): raise ValueError('请先选择分卷并填写候选大纲')
+        async with self.operation(pid):
+            state = self.repo.load(pid)
+            if state.version != expected: raise ConflictError('项目已更新，请重新加载')
+            data = self.planning_context(state)
+            data.update(key=key,candidate=text)
+            report = await self.writer.text('audit', encode(data))
+            state.documents.setdefault(key, Document()).draft = text
+            state.planning_reviews[key] = report
+            return self.repo.save(state, expected)
 
     async def generate_document(self, pid, expected, key, idea='', target_words=None, detail=None):
         self._key(key)
@@ -93,6 +143,9 @@ class NovelService:
             data = dict(project=state.project.model_dump(), key=key, request=idea,
                                   parents={k: state.documents[k].approved for k in parents},
                                   existing=state.documents.get(key, Document()).approved)
+            if task=='volume':
+                data['continuity'] = self.planning_context(state)
+                data['scope_rule'] = '承接前卷终点，不重复首次事件或重置人物成长；当前卷重写是替代候选，不是插入新卷。'
             if task=='outline':
                 data['chapter_goal']=state.chapter_goals.get(number,'')
                 data['previous_chapters']=[dict(number=n,summary=m.data.summary) for n,m in sorted(state.memories.items()) if n<number][-3:]
@@ -111,6 +164,7 @@ class NovelService:
                 state.outline_preferences[key] = preference
             context = encode(data)
             result = (await self.writer.structured(task, context, Settings)).model_dump_json(indent=2) if task == 'settings' else await self.writer.text(task, context)
+            state.planning_reviews.pop(key, None)
             state.documents.setdefault(key, Document()).draft = result
             return self.repo.save(state, expected)
 

@@ -140,7 +140,7 @@ def test_outline_options_are_per_document_and_restore(window,qtbot):
     second.kind.setCurrentIndex(second.kind.findData('settings'))
     assert second.outline_options.isHidden()
     second.navigation.setCurrentRow(2)
-    assert second.tabs.currentIndex()==2 and second.page_title.text()=='章节创作'
+    assert second.tabs.currentIndex()==2 and second.page_title.text()=='章节写作'
 
 
 def test_guided_chapter_flow_stays_in_chapter_workspace(window,qtbot):
@@ -242,3 +242,27 @@ def test_partial_candidate_is_visible_without_overwriting_editor(window,qtbot,mo
     window.confirm=lambda _:True;window.adopt_partial()
     assert window.body.toPlainText()=='模型返回的半章'
     assert window.state.chapters[1].draft_incomplete
+
+
+def test_warm_workspace_roadmap_cache_and_guided_navigation(window,qtbot):
+    from models.domain import Document
+    from app.desktop_theme import STYLE
+    create(window)
+    assert [window.navigation.item(i).text() for i in range(4)]==['创作总览','故事规划','章节写作','记忆与检查']
+    window.continue_button.click()
+    assert window.tabs.currentIndex()==1 and window.kind.currentData()=='settings'
+    state=window.state;state.documents['settings']=Document(approved=__import__('json').dumps(dict(worldbuilding='测试世界',rules=[],main_conflict='求生',characters=[],factions=[]),ensure_ascii=False));state.documents['main']=Document(approved='主线')
+    window.state=window.repo.save(state,state.version);window.refresh()
+    window.continue_button.click()
+    assert window.planning_tabs.currentIndex()==1
+    window.roadmap.setPlainText('| 第一卷 | 春播 |')
+    window.stash()
+    second=Window(window.repo,window.store);qtbot.addWidget(second)
+    assert second.roadmap.toPlainText()=='| 第一卷 | 春播 |'
+    window.confirm=lambda _:True
+    window.save_roadmap(True)
+    assert window.state.book_plan.approved=='| 第一卷 | 春播 |'
+    assert '#fff8ed' in STYLE and '#b85b10' in STYLE
+    assert '#163b42' not in STYLE and '#28776e' not in STYLE
+    window.state.memory_status='failed';window.state=window.repo.save(window.state,window.state.version);window.refresh()
+    window.continue_button.click();assert window.tabs.currentIndex()==2

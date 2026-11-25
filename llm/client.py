@@ -112,6 +112,10 @@ class DemoWriter:
         await asyncio.sleep(0)
         data = json.loads(context)
         number = data.get('number', 1)
+        if task == 'roadmap':
+            return '| 卷号 | 时间范围 | 起点 | 独有任务 | 终点 | 人物变化 |\n|---|---|---|---|---|---|\n| 1 | 故事初期 | 收到来信 | 调查铜钥匙 | 发现地图 | 决心寻找家人 |'
+        if task == 'audit':
+            return '离线演示：此处展示衔接审阅的位置，未进行真实内容检查。请人工核对时间、事件与人物变化。'
         if task == 'rewrite':
             return '风穿过旧城的窄巷，林舟握紧铜钥匙，终于迈出了那一步。'
         if task == 'chapter':

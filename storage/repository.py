@@ -91,6 +91,9 @@ class Repository:
             self._write(root / name, value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, indent=2))
         write('state.json', state.model_dump_json(indent=2))
         write('project.json', state.project.model_dump())
+        write('outline/book_plan.md', state.book_plan.approved)
+        write('drafts/book_plan.md', state.book_plan.draft)
+        write('outline/reviews.json', state.planning_reviews)
         for key, doc in state.documents.items():
             if not re.fullmatch(r'settings|main|(?:volume|outline):[1-9]\d*', key):
                 raise ValueError('快照包含无效文档路径')

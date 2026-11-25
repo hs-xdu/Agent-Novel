@@ -13,7 +13,7 @@ from PySide6.QtGui import QFont, QFontDatabase
 from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
     QFormLayout, QLabel, QPushButton, QLineEdit, QPlainTextEdit, QSpinBox, QComboBox,
     QTabWidget, QMessageBox, QFileDialog, QDialog, QDialogButtonBox, QListWidget,
-    QFrame, QSplitter, QInputDialog, QGroupBox)
+    QFrame, QSplitter, QInputDialog, QGroupBox, QScrollArea, QLayout)
 
 from agent.service import NovelService
 from app.config import APP_NAME
@@ -60,7 +60,7 @@ def button(text, callback, layout):
     widget = QPushButton(text)
     widget.clicked.connect(lambda: callback())
     layout.addWidget(widget)
-    if text.startswith('AI ') or text in ('确认生效','保存并应用','确认定稿并更新记忆','确认大纲，生成正文'):
+    if text.startswith('AI ') or text in ('确认分卷规划','确认生效','保存并应用','确认定稿并更新记忆','确认大纲，生成正文'):
         widget.setProperty('primary', True)
     return widget
 
@@ -167,26 +167,42 @@ class Window(QMainWindow):
         layout.addLayout(top)
         content=QHBoxLayout(); content.setSpacing(18); layout.addLayout(content,1)
         self.navigation=QListWidget(); self.navigation.setObjectName('navigation'); self.navigation.setFixedWidth(150)
-        self.navigation.addItems(['项目管理','设定与大纲','章节创作','小说记忆']); content.addWidget(self.navigation)
+        self.navigation.addItems(['创作总览','故事规划','章节写作','记忆与检查']); content.addWidget(self.navigation)
         area=QVBoxLayout(); area.setSpacing(8); content.addLayout(area,1)
         self.page_title=QLabel('项目管理'); self.page_title.setObjectName('pageTitle'); area.addWidget(self.page_title)
         self.summary = QLabel('请选择或创建小说项目'); self.summary.setObjectName('muted'); self.summary.setWordWrap(True); area.addWidget(self.summary)
+        self.journey=QLabel('准备故事 → 分卷规划 → 逐章写作 → 记忆同步'); self.journey.setObjectName('journey'); self.journey.setWordWrap(True); area.addWidget(self.journey)
         self.tabs = QTabWidget(); self.tabs.tabBar().hide(); area.addWidget(self.tabs,1)
         self.navigation.currentRowChanged.connect(self.tabs.setCurrentIndex)
         self.tabs.currentChanged.connect(lambda index:(self.navigation.setCurrentRow(index),self.page_title.setText(self.tabs.tabText(index))))
         self.navigation.setCurrentRow(0)
         self.project_form = QFormLayout(); self.project_fields = {}
         self.project_form.setContentsMargins(24,24,24,24); self.project_form.setSpacing(18)
-        project = QWidget(); project.setLayout(self.project_form); self.tabs.addTab(project, '项目管理')
+        project = QWidget(); project.setLayout(self.project_form); project_scroll=QScrollArea(); project_scroll.setWidgetResizable(True); project_scroll.setWidget(project); project_scroll.setFrameShape(QFrame.Shape.NoFrame); self.tabs.addTab(project_scroll, '创作总览')
+        self.continue_button=QPushButton('开始准备故事'); self.continue_button.setProperty('primary',True); self.continue_button.clicked.connect(self.continue_work); self.project_form.addRow(self.continue_button)
+        self.overview_hint=QLabel('先准备设定与主线，再分配各卷职责。日常创作集中在章节页。'); self.overview_hint.setWordWrap(True); self.project_form.addRow(self.overview_hint)
         labels = {'title':'小说名称', 'genre':'题材', 'description':'创作想法 / 简介', 'target_readers':'目标读者', 'narrative_perspective':'叙事视角', 'writing_style':'语言风格', 'target_total_words':'目标总字数', 'target_chapter_words':'单章目标字数'}
         for key, label in labels.items():
             field = spin(2000) if key.endswith('words') else QLineEdit()
             self.project_fields[key] = field; self.project_form.addRow(label, field)
         b = QPushButton('保存项目信息'); b.clicked.connect(self.save_project); self.project_form.addRow(b)
         b = QPushButton('导出正式章节 Markdown'); b.clicked.connect(self.export); self.project_form.addRow(b)
-        docs = QWidget(); outer = QHBoxLayout(docs); outer.setContentsMargins(16,16,16,16); self.tabs.addTab(docs, '设定与大纲')
+        docs = QWidget(); planning_layout=QVBoxLayout(docs); planning_layout.setContentsMargins(16,16,16,16); self.tabs.addTab(docs, '故事规划')
+        planning_hint=QLabel('先确定故事方向，再分配各卷职责。分卷候选可检查衔接，确认后再进入章节写作。'); planning_hint.setWordWrap(True); planning_layout.addWidget(planning_hint)
+        self.planning_tabs=QTabWidget(); planning_layout.addWidget(self.planning_tabs,1)
+        editing=QWidget(); outer=QHBoxLayout(editing); outer.setContentsMargins(12,12,12,12); self.planning_tabs.addTab(editing,'设定与大纲')
+        roadmap_page=QWidget(); roadmap_layout=QVBoxLayout(roadmap_page); self.planning_tabs.addTab(roadmap_page,'全书分卷规划')
+        hint=QLabel('每卷填写时间、起点、独有任务、终点及人物变化。已有大纲不会自动被替换；AI 建议先保存为候选。'); hint.setWordWrap(True); roadmap_layout.addWidget(hint)
+        self.roadmap=QPlainTextEdit(); self.roadmap.setPlaceholderText('可直接填写 Markdown 表格：\n| 卷号 | 时间范围 | 起点 | 独有任务 | 终点 | 人物变化 |\n|---|---|---|---|---|---|'); roadmap_layout.addWidget(self.roadmap,1)
+        self.roadmap_state=QLabel('尚未确认规划'); self.roadmap_state.setWordWrap(True); roadmap_layout.addWidget(self.roadmap_state)
+        roadmap_actions=QHBoxLayout(); roadmap_layout.addLayout(roadmap_actions)
+        button('AI 建议分卷规划',self.generate_roadmap,roadmap_actions)
+        button('保存规划候选',lambda:self.save_roadmap(False),roadmap_actions)
+        button('确认分卷规划',lambda:self.save_roadmap(True),roadmap_actions)
+        button('展开当前分卷',self.open_volume,roadmap_actions)
+        button('已人工复核相关分卷',self.acknowledge_planning,roadmap_actions)
         doc_split=QSplitter(Qt.Orientation.Horizontal); outer.addWidget(doc_split)
-        config=QWidget(); config.setMinimumWidth(245); config.setMaximumWidth(320); dl=QVBoxLayout(config); dl.setContentsMargins(0,0,12,0); dl.setSpacing(12); doc_split.addWidget(config)
+        config=QWidget(); config.setObjectName('planningConfig'); config.setMinimumWidth(225); dl=QVBoxLayout(config); dl.setContentsMargins(0,0,12,0); dl.setSpacing(12); dl.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize); config_scroll=QScrollArea(); config_scroll.setWidgetResizable(True); config_scroll.setFrameShape(QFrame.Shape.NoFrame); config_scroll.setMinimumWidth(265); config_scroll.setMaximumWidth(330); config_scroll.setWidget(config); doc_split.addWidget(config_scroll)
         heading=QLabel('创作规划'); heading.setStyleSheet('font-size:16px;font-weight:600;'); dl.addWidget(heading)
         row = QHBoxLayout(); self.kind = QComboBox()
         for label, key in [('基础设定','settings'),('全书大纲','main'),('分卷大纲','volume'),('章节大纲','outline')]: self.kind.addItem(label,key)
@@ -205,24 +221,28 @@ class Window(QMainWindow):
         self.document_heading=QLabel('基础设定'); editor_layout.addWidget(self.document_heading)
         self.document = QPlainTextEdit(); self.document.setPlaceholderText('在左侧填写要求并生成，或直接编辑内容。'); editor_layout.addWidget(self.document,1)
         row = QHBoxLayout(); editor_layout.addLayout(row)
+        self.audit_button=button('检查衔接并保存候选',self.audit_current_volume,row)
         self.document_count=QLabel('0 字符'); self.document_count.setObjectName('muted'); row.addWidget(self.document_count); row.addStretch()
         button('保存候选', lambda: self.save_document(False), row); button('确认生效', lambda: self.save_document(True), row)
-        chapters = QWidget(); shell=QHBoxLayout(chapters); self.tabs.addTab(chapters, '章节创作')
+        self.planning_report=QPlainTextEdit(); self.planning_report.setReadOnly(True); self.planning_report.setMaximumHeight(150); self.planning_report.setPlaceholderText('检查时间倒退、重复事件与人物成长重置。AI 建议仍需人工核对。'); editor_layout.addWidget(self.planning_report)
+        chapters = QWidget(); shell=QHBoxLayout(chapters); self.tabs.addTab(chapters, '章节写作')
         sidebar=QWidget(); sidebar.setMaximumWidth(215); sidebar.setMinimumWidth(175); side=QVBoxLayout(sidebar); shell.addWidget(sidebar)
         side.addWidget(QLabel('分卷与章节'))
         self.chapter_list=QListWidget(); side.addWidget(self.chapter_list,1)
         self.next_button=button('开始下一章',self.begin_next,side)
-        self.plan_count=spin(5,30); side.addWidget(QLabel('本次建议规划章数')); side.addWidget(self.plan_count)
-        button('AI 建议本卷章节清单',self.propose_plan,side)
-        button('审阅并建立章节清单',self.review_plan,side)
+        batch=QGroupBox('批量规划（可选）'); batch.setCheckable(True); batch.setChecked(False); batch_outer=QVBoxLayout(batch); batch_content=QWidget(); batch_layout=QVBoxLayout(batch_content); batch_layout.setContentsMargins(0,0,0,0); batch_outer.addWidget(batch_content); batch_content.hide(); batch.toggled.connect(batch_content.setVisible); side.addWidget(batch)
+        self.plan_count=spin(5,30); batch_layout.addWidget(QLabel('本次建议规划章数')); batch_layout.addWidget(self.plan_count)
+        button('AI 建议章节清单',self.propose_plan,batch_layout)
+        button('审阅并建立章节清单',self.review_plan,batch_layout)
         button('规划下一卷',self.plan_next_volume,side)
-        stage=QWidget(); cl=QVBoxLayout(stage); shell.addWidget(stage,1)
+        stage=QWidget(); cl=QVBoxLayout(stage); cl.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize); stage_scroll=QScrollArea(); stage_scroll.setWidgetResizable(True); stage_scroll.setFrameShape(QFrame.Shape.NoFrame); stage_scroll.setWidget(stage); shell.addWidget(stage_scroll,1)
         cl.setContentsMargins(20,20,20,20); cl.setSpacing(12)
         row = QHBoxLayout(); self.number = spin(); self.volume = spin(); self.chapter_title = QLineEdit(); self.target = spin(2000,20000)
         self.number.setMaximumWidth(90); self.volume.setMaximumWidth(90); self.target.setMaximumWidth(120)
         self.chapter_title.setPlaceholderText('章节名称')
-        for label, widget in [('章节',self.number),('名称',self.chapter_title),('分卷',self.volume),('目标字数',self.target)]: row.addWidget(QLabel(label)); row.addWidget(widget)
+        for label, widget in [('章节',self.number),('分卷',self.volume),('目标字数',self.target)]: row.addWidget(QLabel(label)); row.addWidget(widget)
         button('加载章节', self.change_chapter, row); cl.addLayout(row)
+        title_row=QHBoxLayout(); title_row.addWidget(QLabel('章节名称')); title_row.addWidget(self.chapter_title,1); cl.addLayout(title_row)
         self.chapter_status=QLabel(); self.chapter_status.setWordWrap(True); cl.addWidget(self.chapter_status)
         guide_row=QHBoxLayout();cl.addLayout(guide_row)
         self.chapter_retry=button('重试整理记忆',self.retry_memory,guide_row)
@@ -232,18 +252,18 @@ class Window(QMainWindow):
         self.chapter_go_plan=button('去确认本章大纲',lambda:self.chapter_steps.setCurrentIndex(0),guide_row)
         self.chapter_steps=QTabWidget(); cl.addWidget(self.chapter_steps,1)
         planning=QWidget(); pl=QVBoxLayout(planning); self.chapter_steps.addTab(planning,'1  本章规划')
-        self.chapter_context=QPlainTextEdit(); self.chapter_context.setReadOnly(True); self.chapter_context.setMaximumHeight(140); pl.addWidget(self.chapter_context)
+        self.chapter_context=QPlainTextEdit(); self.chapter_context.setReadOnly(True); self.chapter_context.setMaximumHeight(140); reference=QGroupBox('本卷与前文参考（可选）'); reference.setCheckable(True); reference.setChecked(False); reference_layout=QVBoxLayout(reference); reference_layout.addWidget(self.chapter_context); self.chapter_context.hide(); reference.toggled.connect(self.chapter_context.setVisible); pl.addWidget(reference)
         self.extra = QLineEdit(); self.extra.setPlaceholderText('本章目标 / 额外要求，可直接让 AI 提出建议'); pl.addWidget(self.extra)
         row=QHBoxLayout(); pl.addLayout(row); row.addWidget(QLabel('大纲目标字数'))
         self.chapter_outline_words=spin(400,6000); self.chapter_outline_words.setMinimum(200); row.addWidget(self.chapter_outline_words)
         self.chapter_outline_detail=QComboBox(); self.chapter_outline_detail.addItems(['简明','标准','详细']); self.chapter_outline_detail.setCurrentText('详细'); row.addWidget(self.chapter_outline_detail)
-        self.outline=QPlainTextEdit(); self.outline.setPlaceholderText('点击生成本章大纲，审阅后即可确认并生成正文。'); pl.addWidget(self.outline,1)
+        self.outline=QPlainTextEdit(); self.outline.setMinimumHeight(160); self.outline.setPlaceholderText('点击生成本章大纲，审阅后即可确认并生成正文。'); pl.addWidget(self.outline,1)
         row=QHBoxLayout(); pl.addLayout(row)
         self.generate_outline_button=button('生成 / 重写本章大纲',self.generate_chapter_outline,row)
         button('保存大纲候选',self.save_chapter_outline,row)
         self.accept_generate_button=button('确认大纲，生成正文',self.accept_outline_generate,row)
         writing=QWidget(); cl=QVBoxLayout(writing); self.chapter_steps.addTab(writing,'2  正文审阅')
-        self.body = QPlainTextEdit(); self.body.setPlaceholderText('确认章节大纲后生成正文。修改满意后，再确认定稿。'); cl.addWidget(self.body,1)
+        self.body = QPlainTextEdit(); self.body.setMinimumHeight(200); self.body.setPlaceholderText('确认章节大纲后生成正文。修改满意后，再确认定稿。'); cl.addWidget(self.body,1)
         row = QHBoxLayout(); cl.addLayout(row)
         button('保存草稿 / 章节信息', self.save_chapter, row)
         self.generate_body_button=button('AI 创作 / 整章重写', self.generate_chapter, row)
@@ -260,7 +280,7 @@ class Window(QMainWindow):
         self.partial_hint=QPlainTextEdit();self.partial_hint.setReadOnly(True);self.partial_hint.setMaximumHeight(100);partial_layout.addWidget(self.partial_hint)
         button('采用为待补全草稿',self.adopt_partial,partial_layout);cl.addWidget(self.partial_box)
         self.partial_pick.currentIndexChanged.connect(self.load_partial)
-        mem = QWidget(); ml = QVBoxLayout(mem); ml.setContentsMargins(20,20,20,20); ml.setSpacing(12); self.tabs.addTab(mem, '小说记忆')
+        mem = QWidget(); ml = QVBoxLayout(mem); ml.setContentsMargins(20,20,20,20); ml.setSpacing(12); self.tabs.addTab(mem, '记忆与检查')
         self.memory_pick = QComboBox(); ml.addWidget(self.memory_pick)
         self.memory_text = QPlainTextEdit(); ml.addWidget(self.memory_text)
         row = QHBoxLayout(); ml.addLayout(row)
@@ -269,6 +289,8 @@ class Window(QMainWindow):
         row = QHBoxLayout(); ml.addLayout(row); button('检索历史章节', self.search, row)
         self.history = QPlainTextEdit(); self.history.setReadOnly(True); ml.addWidget(self.history)
         self.timer = QTimer(self); self.timer.setSingleShot(True); self.timer.setInterval(1500); self.timer.timeout.connect(self.stash)
+        self.roadmap.textChanged.connect(self.edited)
+        self.document.textChanged.connect(lambda:self.planning_report.setPlainText('候选内容已修改，请重新检查衔接。') if self.kind.currentData()=='volume' else None)
         self.document.textChanged.connect(self.edited); self.body.textChanged.connect(self.edited)
         self.outline.textChanged.connect(self.edited); self.chapter_outline_words.valueChanged.connect(self.edited); self.chapter_outline_detail.currentTextChanged.connect(self.edited)
         self.document.textChanged.connect(lambda:self.link_outline(True))
@@ -282,6 +304,65 @@ class Window(QMainWindow):
         self.memory_pick.currentIndexChanged.connect(self.load_memory)
         self.chapter_list.currentRowChanged.connect(self.choose_chapter)
         self.refresh_projects()
+
+    def next_action(self):
+        if not self.state: return ('开始准备故事','先创建小说项目。')
+        if self.state.memory_status!='synced':
+            return ('处理记忆同步','已定稿正文保留。到章节页按指引处理或重试，无需重新定稿。')
+        for key,label in [('settings','基础设定'),('main','全书大纲')]:
+            if not self.state.documents.get(key) or not self.state.documents[key].approved:
+                return (f'继续准备：{label}','在故事规划中审阅并确认，再进入下一步。')
+        if not self.state.book_plan.approved:
+            return ('安排各卷职责','可根据已有大纲生成规划建议，审阅后确认。旧大纲与正文保留。')
+        if not self.state.documents.get(f'volume:{self.volume.value()}') or not self.state.documents[f'volume:{self.volume.value()}'].approved:
+            return ('展开并确认当前分卷','按全书规划安排本卷目标，检查衔接后确认。')
+        return ('继续章节写作','选择当前分卷，在章节页完成本章规划、正文审阅和定稿。')
+
+    def continue_work(self):
+        if not self.state:return
+        self.stash()
+        if self.state.memory_status!='synced':
+            self.navigation.setCurrentRow(2);return
+        for key in ('settings','main'):
+            if not self.state.documents.get(key) or not self.state.documents[key].approved:
+                self.navigation.setCurrentRow(1);self.planning_tabs.setCurrentIndex(0)
+                self.kind.setCurrentIndex(self.kind.findData(key));return
+        if not self.state.book_plan.approved:
+            self.navigation.setCurrentRow(1);self.planning_tabs.setCurrentIndex(1);return
+        if not self.state.documents.get(f'volume:{self.volume.value()}') or not self.state.documents[f'volume:{self.volume.value()}'].approved:
+            self.open_volume();return
+        self.navigation.setCurrentRow(2)
+
+    def open_volume(self):
+        self.stash();self.navigation.setCurrentRow(1);self.planning_tabs.setCurrentIndex(0)
+        self.kind.setCurrentIndex(self.kind.findData('volume'));self.doc_index.setValue(self.volume.value())
+
+    def generate_roadmap(self):
+        if not self.state:return
+        self.stash();pid,version=self.state.project.project_id,self.state.version
+        def success(result):
+            self.recovery.pop('book_plan',None);self.state=result;self.refresh();self.dirty=True;self.stash()
+        self.submit(lambda service:service.generate_book_plan(pid,version),success,message='分卷规划候选已生成，请审阅后确认。')
+
+    def save_roadmap(self,approve=False):
+        if not self.state:return
+        if approve and not self.confirm('确认采用这份分卷规划？已有大纲和正文保留，后续分卷建议复核。'):return
+        text=self.roadmap.toPlainText();self.stash()
+        result=self.sync(lambda service:service.save_book_plan(self.state.project.project_id,self.state.version,text,approve))
+        if result:
+            self.recovery.pop('book_plan',None);self.state=result;self.refresh();self.dirty=True;self.stash()
+
+    def acknowledge_planning(self):
+        if not self.state or not self.confirm('确认已人工检查受影响分卷的时间、事件及人物衔接？此操作仅清除复核提醒，不修改内容。'):return
+        result=self.sync(lambda service:service.acknowledge_planning_review(self.state.project.project_id,self.state.version))
+        if result:self.state=result;self.refresh()
+
+    def audit_current_volume(self):
+        if not self.state or self.kind.currentData()!='volume':return
+        self.stash();pid,version,key,text=self.state.project.project_id,self.state.version,self.doc_key,self.document.toPlainText()
+        def success(result):
+            self.state=result;self.refresh()
+        self.submit(lambda service:service.audit_volume(pid,version,key,text),success,message='审阅建议已保存，请人工核对后再确认大纲。')
 
     def edited(self):
         if not self.loading and self.state:
@@ -298,6 +379,7 @@ class Window(QMainWindow):
         self.recovery.setdefault('outline_preferences',{})[self.doc_key] = dict(target_words=self.outline_words.value(),detail=self.outline_detail.currentText(),request=self.idea.text())
         self.recovery.setdefault('chapters',{})[str(self.chapter_number)] = dict(body=self.body.toPlainText(), title=self.chapter_title.text(), volume=self.volume.value(), extra=self.extra.text())
         self.recovery.setdefault('chapter_outlines',{})[str(self.chapter_number)] = dict(text=self.outline.toPlainText(),words=self.chapter_outline_words.value(),detail=self.chapter_outline_detail.currentText())
+        self.recovery['book_plan'] = self.roadmap.toPlainText()
         self.recovery['project'] = self.project_values()
         directory = self.repo.project_path(self.state.project.project_id)
         file = QSaveFile(str(directory / 'desktop-drafts.json'))
@@ -415,6 +497,9 @@ class Window(QMainWindow):
         values = self.recovery.get('project', self.state.project.model_dump())
         for key, field in self.project_fields.items():
             field.setValue(values[key]) if isinstance(field,QSpinBox) else field.setText(values[key])
+        self.roadmap.blockSignals(True); self.roadmap.setPlainText(self.recovery.get('book_plan',self.state.book_plan.draft or self.state.book_plan.approved)); self.roadmap.blockSignals(False)
+        self.roadmap_state.setText(('已有正式规划 · 编辑后请重新确认' if self.state.book_plan.approved else '尚未确认规划 · 旧项目可继续使用原有大纲') + (f' · 第{self.state.planning_review_from}卷起建议复核衔接' if self.state.planning_review_from else ''))
+        self.continue_button.setText(self.next_action()[0]); self.overview_hint.setText(self.next_action()[1])
         self.target.setValue(self.state.project.target_chapter_words)
         self.load_document(); self.load_chapter()
         self.memory_pick.blockSignals(True); self.memory_pick.clear()
@@ -445,6 +530,8 @@ class Window(QMainWindow):
         self.outline_options.setVisible(kind!='settings'); self.doc_index.setVisible(kind in ('volume','outline')); self.index_label.setVisible(kind in ('volume','outline'))
         hints={'settings':'基础设定包含世界观、规则与人物，使用 JSON 编辑，请保留结构。', 'main':'只规划主线、人物成长与关键转折。具体情节留给分卷和章节。', 'volume':'规划本卷的目标、冲突与阶段结局。逐场细节留给章节。', 'outline':'明确本章事件、冲突与悬念，为正文创作提供依据。'}
         self.scope_hint.setText(hints[kind]+'\n\n目标字数为生成参考，较短输出不能保证不会超时。' if kind!='settings' else hints[kind])
+        self.audit_button.setVisible(kind=='volume'); self.planning_report.setVisible(kind=='volume')
+        self.planning_report.setPlainText(('上次审阅记录（仅针对检查时的候选与资料，修改后需重新检查）：\n'+self.state.planning_reviews[self.doc_key]) if self.doc_key in self.state.planning_reviews else '尚未检查：展开分卷后，可检查与其他正式分卷及全书规划的衔接。')
         self.document_heading.setText(self.kind.currentText()+(' · 已有正式版本' if doc and doc.approved else ' · 候选待审阅'))
         self.document_count.setText(f'{len("".join(self.document.toPlainText().split()))} 字符')
 
@@ -540,7 +627,7 @@ class Window(QMainWindow):
 
     def plan_next_volume(self):
         if not self.state or self.job:return
-        self.stash();self.navigation.setCurrentRow(1)
+        self.stash();self.navigation.setCurrentRow(1);self.planning_tabs.setCurrentIndex(0)
         self.kind.setCurrentIndex(self.kind.findData('volume'));self.doc_index.setValue(self.volume.value()+1)
         self.statusBar().showMessage('先生成并确认下一卷大纲；回到章节页后，将分卷改为新卷号，再开始下一章。')
 

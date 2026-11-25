@@ -143,6 +143,9 @@ class State(Model):
     version: str = ''
     project: Project
     documents: dict[str, Document] = Field(default_factory=dict)
+    book_plan: Document = Field(default_factory=Document)
+    planning_reviews: dict[str, str] = Field(default_factory=dict)
+    planning_review_from: int | None = None
     volume_plan_candidates: dict[int, ChapterPlan] = Field(default_factory=dict)
     chapter_goals: dict[int, str] = Field(default_factory=dict)
     outline_preferences: dict[str, OutlinePreferences] = Field(default_factory=dict)
