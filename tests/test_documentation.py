@@ -30,7 +30,7 @@ def test_v02_design_document_preserves_approved_source():
 
     document = ROOT / "docs/V0.2开发设计文档.md"
     data = document.read_bytes()
-    assert hashlib.sha256(data).hexdigest() == "4036a8a0a2d340763f4d239079a72da1ba87f72b1c3499b7b3e0794f4b5f5451"
+    assert hashlib.sha256(data.replace(b"\r\n", b"\n")).hexdigest() == "4036a8a0a2d340763f4d239079a72da1ba87f72b1c3499b7b3e0794f4b5f5451"
     content = data.decode("utf-8")
     assert content.startswith("# 拾光 · 小说写作助手 V0.2 开发设计文档")
     assert re.findall(r"^## (\d+)\. ", content, re.MULTILINE) == [
