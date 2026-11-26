@@ -49,6 +49,7 @@ Get-ChildItem tests/Verify-*.ps1 | ForEach-Object { & $_.FullName }
 
 ## 文档
 
+- [V0.2 开发设计文档（第二版，待分阶段实施）](docs/V0.2开发设计文档.md)
 - [详细使用指南](docs/使用指南.md)
 - [开发与调试日志](docs/开发日志.md)
 - [MVP 产品设计](docs/MVP设计文档.md)

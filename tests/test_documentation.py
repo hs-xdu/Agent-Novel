@@ -23,3 +23,20 @@ def test_readme_quick_start_entry_points_exist():
     for module in modules:
         assert (ROOT / (module.replace(".", "/") + ".py")).is_file()
     assert (ROOT / "启动拾光.cmd").is_file()
+
+
+def test_v02_design_document_preserves_approved_source():
+    import hashlib
+
+    document = ROOT / "docs/V0.2开发设计文档.md"
+    data = document.read_bytes()
+    assert hashlib.sha256(data).hexdigest() == "4036a8a0a2d340763f4d239079a72da1ba87f72b1c3499b7b3e0794f4b5f5451"
+    content = data.decode("utf-8")
+    assert content.startswith("# 拾光 · 小说写作助手 V0.2 开发设计文档")
+    assert re.findall(r"^## (\d+)\. ", content, re.MULTILINE) == [
+        str(number) for number in range(1, 14)
+    ]
+    assert re.findall(r"^### (P[1-5])：", content, re.MULTILINE) == [
+        "P1", "P2", "P3", "P4", "P5"
+    ]
+    assert "docs/V0.2开发设计文档.md" in (ROOT / "README.md").read_text(encoding="utf-8")
