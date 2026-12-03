@@ -40,3 +40,10 @@ def test_v02_design_document_preserves_approved_source():
         "P1", "P2", "P3", "P4", "P5"
     ]
     assert "docs/V0.2开发设计文档.md" in (ROOT / "README.md").read_text(encoding="utf-8")
+
+
+def test_p1_release_notes_cover_scope_validation_and_release_policy():
+    content = (ROOT / "docs/V0.2-P1版本说明.md").read_text(encoding="utf-8")
+    for term in ("v0.2.0-p1", "8135d0a", "112", "源代码", "旧项目无需迁移", "GitHub Release", "预发布", "P2", "P5"):
+        assert term in content
+    assert "docs/V0.2-P1版本说明.md" in (ROOT / "README.md").read_text(encoding="utf-8")
