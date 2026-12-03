@@ -69,3 +69,17 @@ async def test_memory_failure_diagnostic_survives_reload(service):
     assert restored.memory_status=='failed' and restored.chapters[1].final
     assert restored.memory_diagnostic['code']=='timeout'
     assert restored.memory_diagnostic['reference']=='persistent-reference'
+
+
+async def test_p1_inconsistent_synced_memory_requires_rebuild(service):
+    s=await prepare(service); s=await publish(service,s,1)
+    pid=s.project.project_id
+    s.memories[1].revision=0
+    s=service.repo.save(s,s.version)
+    from agent.status_reader import StatusReader
+    from agent.next_action import NextActionResolver
+    assert NextActionResolver.resolve(StatusReader.read(s)).primary.id == 'retry_memory'
+    with pytest.raises(ValueError,match='记忆尚未同步'):
+        await service.generate_document(pid,s.version,'outline:2')
+    s=await service.retry_memory(pid)
+    assert s.memory_status == 'synced' and s.memories[1].revision == s.chapters[1].revision

@@ -196,6 +196,8 @@ def test_failed_memory_result_is_not_reported_as_success(window,qtbot,monkeypatc
     settings=[];monkeypatch.setattr('app.desktop.ApiDialog.exec',lambda dialog:settings.append(True))
     window.chapter_settings.click();assert settings==[True]
     state=window.repo.load(window.state.project.project_id);state.memory_status='synced';state.memory_error='';state.pending_from=None
+    from models.domain import MemoryRecord,Memory
+    state.memories[1]=MemoryRecord(chapter=1,revision=1,data=Memory(summary='已同步摘要',world_facts=[],characters=[],events=[],timeline=[],foreshadowing=[],conflicts=[]))
     window.state=window.repo.save(state,state.version);window.refresh()
     assert window.generate_body_button.isEnabled()
     assert window.chapter_retry.isHidden()
@@ -274,3 +276,35 @@ def test_planning_budget_preview_is_local_and_has_numbers(window):
     window.kind.setCurrentIndex(window.kind.findData('volume'))
     assert not window.audit_budget.isHidden()
     assert '衔接检查' in window.audit_budget.text()
+
+
+def test_p1_guidance_editor_switch_and_busy_restore(window,qtbot):
+    create(window)
+    window.navigation.setCurrentRow(1)
+    window.kind.setCurrentIndex(window.kind.findData('volume'))
+    window.doc_index.setValue(2)
+    window.document.setPlainText('尚未采用的第二卷')
+    assert '第2' in window.guidance_panel.state_label.text()
+    assert '候选' in window.guidance_panel.state_label.text()
+    assert window.document.toPlainText() == '尚未采用的第二卷'
+    async def delayed(service):
+        await asyncio.sleep(.05)
+    window.submit(delayed)
+    assert not window.guidance_panel.primary.isEnabled()
+    assert '运行中' in window.guidance_panel.state_label.text()
+    qtbot.waitUntil(lambda:window.job is None,timeout=5000)
+    assert not window.generate_body_button.isEnabled()
+    assert '已完成' in window.guidance_panel.state_label.text()
+    assert window.document.toPlainText() == '尚未采用的第二卷'
+
+
+def test_p1_dispatch_revalidates_project_version(window):
+    create(window)
+    window.navigation.setCurrentRow(1)
+    window.document.setPlainText('本地编辑')
+    state=window.repo.load(window.state.project.project_id)
+    window.repo.save(state,state.version)
+    window.execute_guidance('approve_document')
+    assert not window.state.documents
+    assert window.document.toPlainText() == '本地编辑'
+    assert '项目已更新' in window.statusBar().currentMessage()

@@ -10,6 +10,7 @@ from memory.context import build_context, build_memory_context, encode, search
 from memory.planning import build_planning_context
 from models.domain import Chapter, Document, Memory, MemoryRecord, Project, Settings, State, OutlinePreferences, ChapterPlan
 from storage.repository import Repository, ConflictError
+from agent.status_reader import memory_rebuild_from
 from llm.errors import IncompleteGeneration
 from models.domain import IncompleteDraft
 
@@ -131,7 +132,7 @@ class NovelService:
                     volume=max(previous,key=lambda c:c.number).volume if previous else 1
                     chapter=Chapter(number=number,volume=volume)
                     state.chapters[number]=chapter
-                if state.memory_status!='synced':
+                if (state.memory_status!='synced' or memory_rebuild_from(state) is not None):
                     raise ValueError('正文已保存，但记忆尚未同步；请先重试整理记忆，再生成下一章大纲')
                 parents.append(f'volume:{chapter.volume}')
             if any(not state.documents.get(k) or not state.documents[k].approved for k in parents):
@@ -213,7 +214,7 @@ class NovelService:
             state = self.repo.load(pid)
             if state.version != expected:
                 raise ConflictError('项目已更新，请重新加载')
-            if state.memory_status != 'synced':
+            if state.memory_status != 'synced' or memory_rebuild_from(state) is not None:
                 raise ValueError('请先完成记忆同步，再生成章节')
             if any(n not in state.chapters or not state.chapters[n].final for n in range(1, number)):
                 raise ValueError('请先按顺序定稿前面的章节')
@@ -279,7 +280,7 @@ class NovelService:
                 if had_final and any(n > number and c.final for n, c in state.chapters.items()):
                     state.review_from = number + 1
                 state = self.repo.save(state, expected)
-            if state.memory_status != 'synced':
+            if state.memory_status != 'synced' or memory_rebuild_from(state) is not None:
                 await self._sync(state)
             return self.repo.load(pid)
 
@@ -307,7 +308,10 @@ class NovelService:
     async def _sync(self, state):
         pid = state.project.project_id
         if state.memory_status == 'synced':
-            return state
+            start = memory_rebuild_from(state)
+            if start is None: return state
+            state.pending_from = min(state.pending_from or start, start)
+            state.memory_candidates = {n:m for n,m in state.memory_candidates.items() if n < state.pending_from}
         start = state.pending_from or 1
         state.memory_status = 'updating'
         state.memory_error = ''

@@ -21,14 +21,15 @@ def test_budget_error_does_not_recommend_longer_timeout():
 
 def test_checklist_distinguishes_outline_missing_and_memory_failure():
     state=State(project=Project(title='测试'))
-    state.chapters[2]=Chapter(number=2)
-    text,ready=chapter_checklist(state,2)
-    assert not ready and '本章规划' in text
-    state.documents['outline:2']=Document(approved='正式大纲')
-    assert chapter_checklist(state,2)[1]
+    state.chapters[1]=Chapter(number=1)
+    state.documents.update({k:Document(approved='正式资料') for k in ('settings','main','volume:1')})
+    text,ready=chapter_checklist(state,1)
+    assert not ready and '本章大纲' in text
+    state.documents['outline:1']=Document(approved='正式大纲')
+    assert chapter_checklist(state,1)[1]
     state.memory_status='failed'
-    text,ready=chapter_checklist(state,2)
-    assert not ready and '重试整理记忆' in text and '无需重新定稿' in text
+    text,ready=chapter_checklist(state,1)
+    assert not ready and '记忆' in text and '正文已保存' in text
 
 
 @pytest.mark.parametrize('failure,expected', [('timeout','timeout'),('connection','connection'),('401','authentication'),('429','rate_limit'),('quota','quota')])

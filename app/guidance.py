@@ -50,14 +50,12 @@ def memory_issue(state):
 
 
 def chapter_checklist(state,number):
-    c=state.chapters.get(number);doc=state.documents.get(f'outline:{number}')
-    checks=[('章节已建立',c is not None),('本章大纲已确认',bool(doc and doc.approved)),('前文记忆已同步',state.memory_status=='synced')]
-    text='   '.join(('✓ ' if done else '○ ')+label for label,done in checks)
-    if state.memory_status!='synced':next_step='先重试整理记忆；正文已保存，无需重新定稿。'
-    elif not c:next_step='点击左侧“开始下一章”，或填写本章目标生成大纲。'
-    elif not doc or not doc.approved:next_step='在“本章规划”生成并确认大纲。'
-    elif c.draft_incomplete:next_step='当前是未完成草稿，请编辑补全后再确认定稿。'
-    elif not c.draft:next_step='大纲已确认，可以生成正文。'
-    elif c.final and c.draft==c.final:next_step='本章已完成，可以开始下一章。'
-    else:next_step='正文草稿已保存，审阅满意后确认定稿。'
-    return text+'\n下一步：'+next_step,bool(c and doc and doc.approved and state.memory_status=='synced')
+    """Compatibility adapter for callers of the original text/ready interface."""
+    from models.guidance import Selection
+    from agent.status_reader import StatusReader
+    from agent.next_action import NextActionResolver
+    chapter = state.chapters.get(number)
+    result = NextActionResolver.resolve(StatusReader.read(
+        state, Selection('chapter', number=number, volume=chapter.volume if chapter else 1)))
+    ready = next(a.enabled for a in result.actions if a.id == 'generate_body')
+    return '下一步：' + result.primary.label + '。' + result.reason, ready

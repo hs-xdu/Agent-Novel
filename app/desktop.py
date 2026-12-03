@@ -26,7 +26,11 @@ from memory.context import encode
 from memory.budget import request_cost, input_budget
 from storage.repository import Repository
 from llm.errors import ModelError
-from app.guidance import explain_error,memory_issue,chapter_checklist
+from app.guidance import explain_error,memory_issue
+from models.guidance import Selection, RuntimeContext, EditorContext
+from agent.status_reader import StatusReader
+from agent.next_action import NextActionResolver
+from app.guidance_panel import GuidancePanel
 
 
 class Job(QThread):
@@ -156,6 +160,7 @@ class Window(QMainWindow):
         self.repo, self.store = repo, store
         self.settings = store.load()
         self.state = None; self.job = None; self.loading = False
+        self.runtime = RuntimeContext()
         self.doc_key = 'settings'; self.chapter_number = 1
         self.recovery = {}; self.dirty = False
         self.setWindowTitle(APP_NAME); self.resize(1280, 900); self.setMinimumSize(1000, 720)
@@ -175,6 +180,8 @@ class Window(QMainWindow):
         self.page_title=QLabel('项目管理'); self.page_title.setObjectName('pageTitle'); area.addWidget(self.page_title)
         self.summary = QLabel('请选择或创建小说项目'); self.summary.setObjectName('muted'); self.summary.setWordWrap(True); area.addWidget(self.summary)
         self.journey=QLabel('准备故事 → 分卷规划 → 逐章写作 → 记忆同步'); self.journey.setObjectName('journey'); self.journey.setWordWrap(True); area.addWidget(self.journey)
+        self.guidance_panel = GuidancePanel(); area.addWidget(self.guidance_panel)
+        self.guidance_panel.requested.connect(self.execute_guidance)
         self.tabs = QTabWidget(); self.tabs.tabBar().hide(); area.addWidget(self.tabs,1)
         self.navigation.currentRowChanged.connect(self.tabs.setCurrentIndex)
         self.tabs.currentChanged.connect(lambda index:(self.navigation.setCurrentRow(index),self.page_title.setText(self.tabs.tabText(index))))
@@ -308,6 +315,9 @@ class Window(QMainWindow):
         self.kind.currentIndexChanged.connect(self.change_document); self.doc_index.valueChanged.connect(self.change_document)
         self.memory_pick.currentIndexChanged.connect(self.load_memory)
         self.chapter_list.currentRowChanged.connect(self.choose_chapter)
+        self.tabs.currentChanged.connect(self.update_guidance)
+        self.planning_tabs.currentChanged.connect(self.update_guidance)
+        self.volume.valueChanged.connect(self.update_guidance)
         self.refresh_projects()
 
     def update_planning_budget(self):
@@ -328,33 +338,82 @@ class Window(QMainWindow):
         if self.kind.currentData()=='volume':
             self.audit_budget.setText('衔接检查：'+preview('audit',dict(key=self.doc_key,candidate=self.document.toPlainText())))
 
+    def guidance(self, overview=False, chapter=False):
+        page = self.tabs.currentIndex()
+        selection = Selection()
+        editor = EditorContext()
+        if chapter or (page == 2 and not overview):
+            selection = Selection('chapter', number=self.chapter_number, volume=self.volume.value())
+            editor = EditorContext(self.body.toPlainText(), self.outline.toPlainText())
+        elif page == 1 and not overview:
+            key = 'book_plan' if self.planning_tabs.currentIndex() == 1 else self.doc_key
+            selection = Selection('document', key, volume=self.doc_index.value() if key.startswith('volume:') else self.volume.value())
+            editor = EditorContext(self.roadmap.toPlainText() if key == 'book_plan' else self.document.toPlainText())
+        return NextActionResolver.resolve(StatusReader.read(self.state, selection, self.runtime, editor))
+
+    def update_guidance(self, *args):
+        if self.loading or not hasattr(self, 'number'): return
+        result = self.guidance()
+        self.guidance_panel.display(result)
+        overview = self.guidance(overview=True)
+        self.continue_button.setText(overview.primary.label)
+        self.overview_hint.setText(overview.reason)
+        self.update_chapter_guidance()
+
     def next_action(self):
-        if not self.state: return ('开始准备故事','先创建小说项目。')
-        if self.state.memory_status!='synced':
-            return ('处理记忆同步','已定稿正文保留。到章节页按指引处理或重试，无需重新定稿。')
-        for key,label in [('settings','基础设定'),('main','全书大纲')]:
-            if not self.state.documents.get(key) or not self.state.documents[key].approved:
-                return (f'继续准备：{label}','在故事规划中审阅并确认，再进入下一步。')
-        if not self.state.book_plan.approved:
-            return ('安排各卷职责','可根据已有大纲生成规划建议，审阅后确认。旧大纲与正文保留。')
-        if not self.state.documents.get(f'volume:{self.volume.value()}') or not self.state.documents[f'volume:{self.volume.value()}'].approved:
-            return ('展开并确认当前分卷','按全书规划安排本卷目标，检查衔接后确认。')
-        return ('继续章节写作','选择当前分卷，在章节页完成本章规划、正文审阅和定稿。')
+        result = self.guidance(overview=True)
+        return result.primary.label, result.reason
 
     def continue_work(self):
-        if not self.state:return
+        self.execute_guidance(self.guidance(overview=True).primary.id, overview=True)
+
+    def navigate_target(self, selection):
         self.stash()
-        if self.state.memory_status!='synced':
-            self.navigation.setCurrentRow(2);return
-        for key in ('settings','main'):
-            if not self.state.documents.get(key) or not self.state.documents[key].approved:
-                self.navigation.setCurrentRow(1);self.planning_tabs.setCurrentIndex(0)
-                self.kind.setCurrentIndex(self.kind.findData(key));return
-        if not self.state.book_plan.approved:
-            self.navigation.setCurrentRow(1);self.planning_tabs.setCurrentIndex(1);return
-        if not self.state.documents.get(f'volume:{self.volume.value()}') or not self.state.documents[f'volume:{self.volume.value()}'].approved:
-            self.open_volume();return
-        self.navigation.setCurrentRow(2)
+        if selection.kind == 'chapter':
+            self.navigation.setCurrentRow(2); self.number.setValue(selection.number); self.load_chapter()
+        else:
+            self.navigation.setCurrentRow(1)
+            self.planning_tabs.setCurrentIndex(1 if selection.key == 'book_plan' else 0)
+            if selection.key != 'book_plan':
+                kind, _, index = selection.key.partition(':')
+                self.kind.setCurrentIndex(self.kind.findData(kind))
+                if index: self.doc_index.setValue(int(index))
+        self.update_guidance()
+
+    def execute_guidance(self, action_id, overview=False):
+        result = self.guidance(overview=overview)
+        action = next((a for a in result.actions if a.id == action_id), None)
+        if not action or not action.enabled: return
+        if action_id == 'create_project': self.ask_project(); return
+        if not self.state: return
+        # Re-read the version before dispatch; never execute a stale recommendation.
+        if self.repo.load(self.state.project.project_id).version != self.state.version:
+            self.stash(); self.refresh(); self.statusBar().showMessage('项目已更新，请核对新的建议后操作'); return
+        if action_id == 'open_target': self.navigate_target(result.snapshot.selection); return
+        if action_id == 'open_prerequisite': self.navigate_target(Selection('document', action.target)); return
+        if action_id == 'open_memory': self.navigation.setCurrentRow(3); return
+        if action_id == 'retry_memory':
+            self.navigation.setCurrentRow(2)
+            if not overview: self.retry_memory()
+            return
+        if action_id in ('edit_body', 'edit_document', 'open_chapters'):
+            if action_id == 'edit_body': self.navigation.setCurrentRow(2); self.chapter_steps.setCurrentIndex(1); self.body.setFocus()
+            elif action_id == 'edit_document': self.document.setFocus()
+            else: self.navigation.setCurrentRow(2)
+            return
+        callbacks = {'generate_outline':self.generate_chapter_outline, 'approve_outline':self.approve_guided_outline,
+                     'generate_body':self.generate_chapter, 'finalize':self.finalize, 'begin_next':self.begin_next,
+                     'audit_volume':self.audit_current_volume, 'review_plan':self.review_plan,
+                     'generate_document':self.generate_roadmap if result.snapshot.selection.key == 'book_plan' else self.generate_document,
+                     'approve_document':(lambda:self.save_roadmap(True)) if result.snapshot.selection.key == 'book_plan' else (lambda:self.save_document(True))}
+        if action_id in callbacks: callbacks[action_id]()
+
+    def approve_guided_outline(self):
+        if not self.confirm('确认采用当前章节大纲？'): return
+        text = self.outline.toPlainText()
+        if not self.save_chapter(): return
+        result = self.sync(lambda service:service.save_document(self.state.project.project_id,self.state.version,f'outline:{self.chapter_number}',text,True))
+        if result: self.state=result; self.refresh()
 
     def open_volume(self):
         self.stash();self.navigation.setCurrentRow(1);self.planning_tabs.setCurrentIndex(0)
@@ -385,11 +444,11 @@ class Window(QMainWindow):
         self.stash();pid,version,key,text=self.state.project.project_id,self.state.version,self.doc_key,self.document.toPlainText()
         def success(result):
             self.state=result;self.refresh()
-        self.submit(lambda service:service.audit_volume(pid,version,key,text),success,message='审阅建议已保存，请人工核对后再确认大纲。')
+        self.submit(lambda service:service.audit_volume(pid,version,key,text),success,message='审阅建议已保存，请人工核对后再确认大纲。', operation='audit')
 
     def edited(self):
         if not self.loading and self.state:
-            self.dirty = True; self.timer.start()
+            self.dirty = True; self.timer.start(); self.update_guidance()
 
     def link_outline(self,from_document):
         if self.loading or self.doc_key!=f'outline:{self.chapter_number}':return
@@ -411,20 +470,23 @@ class Window(QMainWindow):
         file.write(json.dumps(self.recovery,ensure_ascii=False).encode('utf-8'))
         if file.commit(): self.update_planning_budget(); self.dirty = False; self.statusBar().showMessage('本地编辑缓存已自动保存（不会定稿或进入正式记忆）')
 
-    def submit(self, action, success=None, settings=None, done=None, message='操作已完成'):
+    def submit(self, action, success=None, settings=None, done=None, message='操作已完成', operation=''):
         if self.job: self.statusBar().showMessage('请等待当前任务完成'); return
         self.stash()
+        self.runtime = RuntimeContext('running', self.doc_key, operation)
         self.job = Job(self.repo,settings or self.settings,action,self)
+        self.update_guidance()
         for i in range(self.tabs.count()): self.tabs.widget(i).setEnabled(False)
         self.projects.setEnabled(False); self.api_button.setEnabled(False)
         self.statusBar().showMessage('正在后台处理，页面仍可切换；请等待任务完成后关闭软件…')
-        outcome={'message':message}
+        outcome={'message':message, 'status':'completed'}
         previous_candidates={c.candidate_id for c in self.state.incomplete_chapters.get(self.chapter_number,[])} if self.state else set()
         def completed(result):
             try:
                 if success: success(result)
                 else: self.refresh()
                 if hasattr(result,'memory_status') and result.memory_status!='synced' and ('记忆' in message or '定稿' in message):
+                    outcome['status']='failed'
                     outcome['message']='正文已保存，记忆整理失败；请按指引处理后重试。'
                     self.show_issue(memory_issue(result),memory=True)
             except Exception:
@@ -432,6 +494,7 @@ class Window(QMainWindow):
                 QMessageBox.warning(self,'显示结果失败','结果处理未完成，请重新打开项目。已经保存的内容会保留。')
         self.job.succeeded.connect(completed)
         def failed(error):
+            outcome['status']='failed'
             outcome['message']='本次操作失败，已保存内容保留；请查看指引后重试。'
             if self.state:
                 self.refresh()
@@ -441,10 +504,11 @@ class Window(QMainWindow):
             else:QMessageBox.warning(self,'操作未完成',error)
         self.job.failed.connect(failed)
         def finished():
+            self.runtime = RuntimeContext(outcome['status'], self.runtime.key, self.runtime.operation)
             self.job.deleteLater(); self.job = None
             for i in range(self.tabs.count()): self.tabs.widget(i).setEnabled(True)
             self.projects.setEnabled(True); self.api_button.setEnabled(True)
-            if self.state:self.update_chapter_guidance()
+            self.update_guidance()
             self.statusBar().showMessage(outcome['message'])
             if done: done()
         self.job.finished.connect(finished); self.job.start()
@@ -506,6 +570,7 @@ class Window(QMainWindow):
 
     def select_project(self):
         self.stash(); pid = self.projects.currentData()
+        self.runtime = RuntimeContext()
         self.state = self.repo.load(pid) if pid else None; self.recovery = {}
         if self.state:
             path = self.repo.project_path(pid) / 'desktop-drafts.json'
@@ -515,7 +580,7 @@ class Window(QMainWindow):
         self.refresh()
 
     def refresh(self):
-        if not self.state: self.tabs.setEnabled(False); return
+        if not self.state: self.tabs.setEnabled(False); self.update_guidance(); return
         self.tabs.setEnabled(True); self.state = self.repo.load(self.state.project.project_id); self.loading = True
         values = self.recovery.get('project', self.state.project.model_dump())
         for key, field in self.project_fields.items():
@@ -529,15 +594,16 @@ class Window(QMainWindow):
         for number in sorted(self.state.memories): self.memory_pick.addItem(f'第{number}章 · 正式记忆',(number,False))
         for number in sorted(self.state.memory_candidates): self.memory_pick.addItem(f'第{number}章 · 待处理候选',(number,True))
         self.memory_pick.blockSignals(False); self.load_memory()
-        memory_label={'synced':'已同步','pending':'待更新','updating':'更新中','failed':'需重试'}[self.state.memory_status]
-        self.summary.setText(f'{self.state.project.title}  ·  已定稿 {sum(bool(c.final) for c in self.state.chapters.values())} 章  ·  记忆{memory_label}')
+        memory_label=StatusReader.read(self.state, runtime=self.runtime).memory
+        self.summary.setText(f'{self.state.project.title}  ·  已定稿 {sum(bool(c.final) for c in self.state.chapters.values())} 章  ·  记忆：{memory_label}')
         self.loading = False
         self.update_planning_budget()
         self.refresh_chapter_list()
+        self.update_guidance()
 
     def change_document(self):
         if self.loading: return
-        self.stash(); self.load_document()
+        self.stash(); self.load_document(); self.update_guidance()
 
     def load_document(self):
         if not self.state: return
@@ -560,7 +626,7 @@ class Window(QMainWindow):
         self.document_count.setText(f'{len("".join(self.document.toPlainText().split()))} 字符')
         self.update_planning_budget()
 
-    def change_chapter(self): self.stash(); self.load_chapter()
+    def change_chapter(self): self.stash(); self.load_chapter(); self.update_guidance()
 
     def load_chapter(self):
         if not self.state: return
@@ -589,6 +655,7 @@ class Window(QMainWindow):
         self.partial_pick.setCurrentIndex(self.partial_pick.count()-1);self.partial_pick.blockSignals(False)
         self.partial_box.setVisible(self.partial_pick.count()>0);self.load_partial()
         self.loading = False
+        self.update_guidance()
 
     def load_partial(self):
         if not self.state:return
@@ -606,22 +673,19 @@ class Window(QMainWindow):
 
     def update_chapter_guidance(self):
         if not self.state:return
-        text,ready=chapter_checklist(self.state,self.chapter_number)
-        failed=self.state.memory_status!='synced'
-        missing=[name for key,name in [('settings','基础设定'),('main','全书大纲'),(f'volume:{self.volume.value()}','当前分卷大纲')] if not self.state.documents.get(key) or not self.state.documents[key].approved]
-        if failed:
-            issue=memory_issue(self.state)
-            text+='\n正文已保存，记忆整理未成功。'+issue.explanation+'\n'+issue.next_step
-        elif missing:text+='\n还需确认：'+'、'.join(missing)+'。可点击下方按钮前往。'
-        self.chapter_status.setText(text)
-        self.chapter_retry.setVisible(failed);self.chapter_details.setVisible(failed)
+        result = self.guidance(chapter=True)
+        actions = {a.id:a for a in result.actions}
+        failed = not result.snapshot.facts['memory_ready']
+        missing = bool(result.snapshot.facts['missing'])
+        self.chapter_status.setText('下一步：' + result.primary.label + '：' + result.reason + ('\n' + memory_issue(self.state).next_step if failed else ''))
+        self.chapter_retry.setVisible(failed); self.chapter_details.setVisible(failed)
         self.chapter_settings.setVisible(failed and memory_issue(self.state).settings)
-        self.chapter_prerequisite.setVisible(bool(missing));self.chapter_go_plan.setVisible(not ready and not failed and not missing)
-        enabled=not self.job
-        self.generate_body_button.setEnabled(ready and not missing and enabled)
-        self.generate_body_button.setToolTip('先完成前文记忆同步并确认本章大纲，再生成正文。' if not ready else '生成正文草稿，正式版本保持保留。')
-        self.generate_outline_button.setEnabled(not failed and not missing and enabled)
-        self.accept_generate_button.setEnabled(not failed and not missing and enabled)
+        self.chapter_prerequisite.setVisible(missing)
+        self.chapter_go_plan.setVisible(not result.snapshot.facts['approved'] and not failed and not missing)
+        for widget, key in [(self.generate_body_button,'generate_body'), (self.generate_outline_button,'generate_outline')]:
+            widget.setEnabled(actions[key].enabled); widget.setToolTip(actions[key].reason)
+        self.accept_generate_button.setEnabled(actions['generate_body'].enabled or
+            (actions['generate_outline'].enabled and actions['approve_outline'].enabled and result.snapshot.facts['previous_ready']))
 
     def refresh_chapter_list(self):
         self.chapter_list.blockSignals(True); self.chapter_list.clear()
@@ -629,7 +693,9 @@ class Window(QMainWindow):
         for index,(n,c) in enumerate(sorted(self.state.chapters.items())):
             doc=self.state.documents.get(f'outline:{n}')
             pending=self.state.pending_from
-            label=('已定稿·记忆待更新' if self.state.memory_status!='synced' and n>=(pending or 1) else '已完成') if c.final else ('正文草稿' if c.draft else ('大纲已确认' if doc and doc.approved else '大纲待确认' if doc and doc.draft else '待规划'))
+            snapshot = StatusReader.read(self.state, Selection('chapter', number=n, volume=c.volume), self.runtime)
+            label = snapshot.content + ('·有未采用修改' if snapshot.modified else '')
+            if c.final and not snapshot.facts['memory_ready']: label += '·记忆待更新'
             self.chapter_list.addItem(f'第{c.volume}卷 · 第{n}章\n{c.title or "未命名"} · {label}')
             self.chapter_list.item(index).setData(Qt.ItemDataRole.UserRole,n)
             if n==self.chapter_number: selected=index
@@ -739,7 +805,7 @@ class Window(QMainWindow):
         if not self.confirm('确认定稿当前正文并自动更新记忆？'): return
         if not self.save_chapter(): return
         pid,version,n=self.state.project.project_id,self.state.version,self.chapter_number
-        self.submit(lambda s:s.finalize(pid,version,n),message='本章已定稿，记忆已同步，可以开始下一章。')
+        self.submit(lambda s:s.finalize(pid,version,n),message='本章已定稿，记忆已同步，可以开始下一章。', operation='memory')
 
     def rewrite(self):
         if not self.state: return
@@ -770,7 +836,7 @@ class Window(QMainWindow):
         if result: self.state=result; self.refresh()
 
     def retry_memory(self):
-        if self.state:self.submit(lambda s:s.retry_memory(self.state.project.project_id),message='记忆已同步，可以继续创作。')
+        if self.state:self.submit(lambda s:s.retry_memory(self.state.project.project_id),message='记忆已同步，可以继续创作。', operation='memory')
 
     def search(self):
         if self.state:
