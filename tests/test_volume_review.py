@@ -115,12 +115,12 @@ async def test_generation_advice_survives_revision(setup):
 def test_v1_read_is_non_destructive_and_save_upgrades(setup):
     service,s=setup;path=service.repo.project_path(s.project.project_id)/'revisions'/s.version/'state.json'
     data=json.loads(path.read_text(encoding='utf-8'));data['schema_version']=1
-    for k in ('volume_candidates','volume_reports','volume_review_runs','current_volume_candidates','current_volume_reports','issue_dispositions','volume_adoptions'):data.pop(k)
+    for k in ('volume_candidates','volume_reports','volume_review_runs','current_volume_candidates','current_volume_reports','issue_dispositions','volume_adoptions','creation_tasks'):data.pop(k)
     path.write_text(json.dumps(data),encoding='utf-8');before=path.read_bytes()
     loaded=service.repo.load(s.project.project_id)
-    assert loaded.schema_version==2 and path.read_bytes()==before
+    assert loaded.schema_version==3 and path.read_bytes()==before
     saved=service.repo.save(loaded,loaded.version)
-    assert saved.schema_version==2 and path.read_bytes()==before
+    assert saved.schema_version==3 and path.read_bytes()==before
 
 
 async def test_budget_rejection_never_calls_model(setup,monkeypatch):

@@ -91,6 +91,7 @@ class Repository:
         def write(name, value):
             self._write(root / name, value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, indent=2))
         write('state.json', state.model_dump_json(indent=2))
+        write('tasks/creation.json', {k:v.model_dump() for k,v in state.creation_tasks.items()})
         write('project.json', state.project.model_dump())
         write('outline/book_plan.md', state.book_plan.approved)
         write('drafts/book_plan.md', state.book_plan.draft)

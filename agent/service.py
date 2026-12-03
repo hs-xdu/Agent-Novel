@@ -12,6 +12,7 @@ from models.domain import Chapter, Document, Memory, MemoryRecord, Project, Sett
 from storage.repository import Repository, ConflictError
 from agent.status_reader import memory_rebuild_from
 from agent.review_policy import register_candidate, report_state
+from agent.task_coordinator import guard_manual
 from models.review import IssueDisposition
 from llm.errors import IncompleteGeneration
 from models.domain import IncompleteDraft
@@ -26,18 +27,30 @@ class NovelService:
 
     @asynccontextmanager
     async def operation(self, pid):
+        from filelock import FileLock,Timeout
         lock = self.locks.setdefault(pid, asyncio.Lock())
-        if lock.locked():
-            raise ValueError('该项目有任务正在进行，请等待完成')
-        async with lock:
-            yield
+        if lock.locked(): raise ValueError('该项目有任务正在进行，请等待完成')
+        lease=FileLock(str(self.repo.project_path(pid)/'.project-operation.lock'))
+        try:lease.acquire(timeout=0)
+        except Timeout:raise ValueError('该项目有任务正在进行，请等待完成') from None
+        try:
+            async with lock:
+                guard_manual(self.repo.load(pid))
+                yield
+        finally:lease.release()
 
     def _editable(self, pid, expected):
+        from filelock import FileLock,Timeout
+        lease=FileLock(str(self.repo.project_path(pid)/'.project-operation.lock'))
+        try:lease.acquire(timeout=0)
+        except Timeout:raise ValueError('该项目有任务正在进行，请等待完成') from None
+        lease.release()
         if self.locks.get(pid) and self.locks[pid].locked():
             raise ValueError('该项目有任务正在进行，请稍后保存')
         state = self.repo.load(pid)
         if state.version != expected:
             raise ConflictError('项目已更新，请重新加载')
+        guard_manual(state)
         return state
 
     def update_project(self, pid, expected, values):
@@ -58,6 +71,7 @@ class NovelService:
         if key == 'settings':
             text = Settings.model_validate_json(text).model_dump_json(indent=2)
         state = self._editable(pid, expected)
+        if key.startswith('outline:'):guard_manual(state,int(key.split(':')[1]))
         doc = state.documents.setdefault(key, Document())
         if text != doc.draft: state.planning_reviews.pop(key, None)
         if key.startswith('volume:'):
@@ -154,6 +168,7 @@ class NovelService:
                 parents.append('main')
             if task == 'outline':
                 number=int(key.split(':')[1])
+                guard_manual(state,number)
                 chapter = state.chapters.get(number)
                 if not chapter:
                     previous=[c for n,c in state.chapters.items() if n<number]
@@ -200,6 +215,7 @@ class NovelService:
         n=1
         while n in state.chapters and state.chapters[n].final: n+=1
         if n in state.chapters: return state,n
+        guard_manual(state,n)
         chosen=volume or (state.chapters[n-1].volume if n>1 else 1)
         missing=[label for key,label in [('settings','基础设定'),('main','全书大纲'),(f'volume:{chosen}',f'第{chosen}卷大纲')] if not state.documents.get(key) or not state.documents[key].approved]
         if missing: raise ValueError('请先到“设定与大纲”确认：'+'、'.join(missing))
@@ -225,6 +241,7 @@ class NovelService:
         if numbers!=list(range(first,first+len(numbers))): raise ValueError('章节清单必须从下一空编号开始连续排列，不能覆盖已有章节')
         if not state.documents.get(f'volume:{volume}') or not state.documents[f'volume:{volume}'].approved: raise ValueError('请先确认本卷大纲')
         for item in plan.chapters:
+            guard_manual(state,item.number)
             state.chapters[item.number]=Chapter(number=item.number,volume=volume,title=item.title)
             state.chapter_goals[item.number]=item.goal
         state.volume_plan_candidates.pop(volume,None)
@@ -232,6 +249,7 @@ class NovelService:
 
     def save_chapter(self, pid, expected, number, title, volume, body):
         state = self._editable(pid, expected)
+        guard_manual(state,number)
         chapter = state.chapters.setdefault(number, Chapter(number=number))
         if chapter.draft!=body:chapter.draft_incomplete=False
         chapter.title, chapter.volume, chapter.draft = title, volume, body
@@ -241,6 +259,7 @@ class NovelService:
     async def generate_chapter(self, pid, expected, number, extra='', target=None):
         async with self.operation(pid):
             state = self.repo.load(pid)
+            guard_manual(state,number)
             if state.version != expected:
                 raise ConflictError('项目已更新，请重新加载')
             if state.memory_status != 'synced' or memory_rebuild_from(state) is not None:
@@ -290,6 +309,7 @@ class NovelService:
             state = self.repo.load(pid)
             if state.version != expected:
                 raise ConflictError('项目已更新，请重新加载')
+            guard_manual(state,number)
             chapter = state.chapters[number]
             if chapter.draft_incomplete:raise ValueError('此草稿来自未完成候选，请先补全并编辑正文，再确认定稿。')
             if not chapter.draft.strip():
@@ -317,9 +337,10 @@ class NovelService:
         async with self.operation(pid):
             return await self._sync(self.repo.load(pid))
 
-    def _validate_memory(self, state, number, data):
+    def _validate_memory(self, state, number, data, prior_memories=()):
         settings = Settings.model_validate_json(state.documents['settings'].approved)
         ids = {c.character_id for c in settings.characters}
+        for memory in prior_memories: ids.update(c.character_id for c in memory.characters)
         for n, record in state.memories.items():
             if n < number:
                 ids.update(c.character_id for c in record.data.characters)

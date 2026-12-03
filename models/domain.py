@@ -140,8 +140,11 @@ class IncompleteDraft(Model):
 
 from models.review import VolumeCandidate, VolumeReviewReport, VolumeReviewRun, IssueDisposition
 
+from models.creation import CreationTask
+
 class State(Model):
-    schema_version: Literal[1, 2] = 2
+    schema_version: Literal[1, 2, 3] = 3
+    creation_tasks: dict[str, CreationTask] = Field(default_factory=dict)
     volume_candidates: dict[str, VolumeCandidate] = Field(default_factory=dict)
     volume_reports: dict[str, VolumeReviewReport] = Field(default_factory=dict)
     volume_review_runs: dict[str, VolumeReviewRun] = Field(default_factory=dict)

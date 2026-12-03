@@ -68,3 +68,9 @@ def test_p3_proposal_has_complete_numbered_scope_and_real_source_paths():
     for path in references: assert (ROOT/path).is_file(),path
     for topic in ('连续生成 3 章','正式视图','工作记忆','CURRENT','PromotionReceipt','unknown','每个实际请求尝试前','v1/v2 到 v3','pausing','分批采用','不重复发布相同步骤','v0.2.0-p3'):
         assert topic in content,topic
+
+
+def test_p3_release_describes_isolation_migration_and_billing_limits():
+    content=(ROOT/'docs/V0.2-P3版本说明.md').read_text(encoding='utf-8')
+    for term in ('v0.2.0-p3','schema v3','备份','工作分支','原子','重试','未调用真实模型','不提供精确费用硬上限'):
+        assert term in content

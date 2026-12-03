@@ -14,7 +14,7 @@ class NextActionResolver:
         if not f:
             a = add('create_project', '创建小说')
             return GuidanceResult(s, a, '先创建或打开小说项目。', tuple(actions))
-        busy = '请等待当前任务结束' if s.task == 'running' else ''
+        busy = '请等待当前任务结束' if s.task in ('running','pausing','queued') else ''
         missing = '需先确认：' + '、'.join(f['missing']) if f['missing'] else ''
         memory = '' if f['memory_ready'] else '正文已保存，记忆尚未同步；无需重新定稿。'
         recover = add('open_memory' if f['conflicts'] else 'retry_memory', '处理记忆冲突' if f['conflicts'] else '恢复记忆同步', [busy, '当前记忆无需恢复' if f['memory_ready'] else ''])
@@ -47,6 +47,8 @@ class NextActionResolver:
         if memory and (f['overview'] or s.selection.kind == 'chapter'): chosen = recover
         elif f['missing']: chosen = add('open_prerequisite', '去确认上级资料', target=f['missing'][0])
         elif f['overview']: chosen = open_target
+        if f.get('creation_pending') and (f['overview'] or s.selection.kind=='chapter'):
+            chosen=add('open_creation_tasks','查看连续任务与工作版本')
         if busy: chosen = add('wait', '正在处理，请稍候', [busy])
         reasons = {
             'retry_memory':'正文已保存，记忆尚未就绪；恢复同步后再继续 AI 创作。',
@@ -62,6 +64,7 @@ class NextActionResolver:
             'generate_document':'当前内容尚未创建，可生成候选，也可直接手工填写。',
             'open_target':'继续当前创作对象；已有章节不强制补建全书分卷规划。',
             'open_prerequisite':'转到对应资料，检查并确认后继续当前创作。',
+            'open_creation_tasks':f.get('creation_reason','工作内容待审阅，不等于正式定稿。'),
             'open_chapters':'当前大纲已确认，可前往章节写作。',
             'show_volume_review':'当前检查状态：'+s.review+'。请查看问题、资料覆盖和依据，处理后重新检查或说明理由后人工采用。',
         }

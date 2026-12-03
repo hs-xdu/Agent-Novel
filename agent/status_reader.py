@@ -76,6 +76,8 @@ class StatusReader:
             elif latest.status=='running': review='检查中' if runtime.status=='running' else '上次验收已中断'
         labels = {'settings':'基础设定', 'main':'全书大纲', 'book_plan':'全书分卷规划'}
         label = f'第{volume}卷 · 第{n}章' if selection.kind == 'chapter' else labels.get(key, key.replace('volume:', '分卷大纲 · 第').replace('outline:', '章节大纲 · 第'))
+        pending_tasks=[t for t in state.creation_tasks.values() if t.status!='cancelled' and len(t.adopted)<t.spec.count]
+        working=pending_tasks[-1] if pending_tasks else None
         warnings = []
         if state.review_from: warnings.append(f'第{state.review_from}章起需要复核')
         if state.planning_review_from: warnings.append(f'第{state.planning_review_from}卷起建议复核衔接')
@@ -83,7 +85,7 @@ class StatusReader:
             '正式' if formal else ('草稿' if selection.kind == 'chapter' and draft.strip() else '候选' if draft.strip() else '未创建'),
             review, memory, runtime.status, bool(draft != formal and formal) or draft != saved,
             bool(c and c.draft_incomplete and draft == c.draft),
-            dict(overview=original == 'overview', missing=missing, text=draft, outline=outline,
+            dict(creation_pending=bool(working),creation_reason=(f'连续任务：{dict(queued='待执行',running='运行中',pausing='正在暂停',paused='已暂停',completed='工作完成待采用',failed='失败',cancelled='已终止').get(working.status,working.status)}；工作完成 {len(working.completed)}/{working.spec.count} 章，正式采用 {len(working.adopted)} 章。'+working.reason) if working else '',overview=original == 'overview', missing=missing, text=draft, outline=outline,
                  approved=bool(doc.approved), memory_ready=ready_memory,
                  previous_ready=all(i in state.chapters and state.chapters[i].final for i in range(1, n)),
                  conflicts=any(m.conflicts for m in state.memory_candidates.values()),

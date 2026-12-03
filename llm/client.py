@@ -24,6 +24,7 @@ class Writer(Protocol):
 
 
 class OpenAIWriter:
+    physical_observer_supported = True
     def __init__(self, settings=None):
         self.key = settings.key.get_secret_value() if settings else os.getenv('OPENAI_API_KEY', '')
         self.model = settings.model if settings else os.getenv('OPENAI_MODEL', '')
@@ -45,23 +46,26 @@ class OpenAIWriter:
     async def _request(self, task, context, schema=None):
         client = self._client()
         output_limit = int(os.getenv('NOVEL_OUTPUT_TOKENS', '6000'))
-        effort=self.memory_reasoning if task=='memory' else self.chapter_reasoning if task in ('chapter','rewrite') else 'auto'
+        effort=self.memory_reasoning if task in ('memory','working_memory') else self.chapter_reasoning if task in ('chapter','rewrite','working_body','working_revision') else 'auto'
         ensure_budget(task,context,schema)
         for attempt in range(3):
             started = time.monotonic()
+            observer=getattr(self,'call_observer',None)
+            receipt=observer.before(task,context,schema) if observer else None
             try:
                 if self.api_mode == 'chat':
                     instruction = SYSTEM + '\n' + TASKS[task]
                     if schema:
                         instruction += '\n只输出 JSON，必须符合此 schema：' + json.dumps(schema.model_json_schema(), ensure_ascii=False)
                     arguments = dict(model=self.model, messages=[{'role': 'system', 'content': instruction}, {'role': 'user', 'content': context}])
-                    if task=='volume_review': arguments['max_tokens']=output_limit
+                    if task=='volume_review' or task.startswith('working_'): arguments['max_tokens']=output_limit
                     if schema:
                         arguments['response_format'] = {'type': 'json_object'}
                     else:
                         arguments['max_tokens'] = output_limit
                     if effort!='auto':arguments['reasoning_effort']=effort
                     result = await client.chat.completions.create(**arguments)
+                    if observer: observer.after(receipt,result.usage.model_dump() if result.usage else {})
                     if not result.choices or result.choices[0].finish_reason != 'stop':
                         error=incomplete_error(result,time.monotonic()-started,task,'chat')
                         log.warning('model incomplete reference=%s code=%s details=%s',error.reference,error.code,error.details.replace('\n','; '))
@@ -77,6 +81,7 @@ class OpenAIWriter:
                     result = await client.responses.parse(**kwargs, text_format=schema)
                 else:
                     result = await client.responses.create(**kwargs)
+                if observer: observer.after(receipt,result.usage.model_dump() if result.usage else {})
                 log.info('model task=%s elapsed=%.2f request=%s', task, time.monotonic() - started, getattr(result, '_request_id', ''))
                 if result.status != 'completed':
                     error=incomplete_error(result,time.monotonic()-started,task)
@@ -87,6 +92,7 @@ class OpenAIWriter:
                     raise ModelError('模型未返回有效内容，可能拒绝了请求')
                 return value
             except (APIConnectionError, APITimeoutError, APIStatusError) as exc:
+                if observer: observer.after(receipt,error=True)
                 retryable = not isinstance(exc, APIStatusError) or exc.status_code in (408, 409, 429) or exc.status_code >= 500
                 if attempt == 2 or not retryable:
                     error=transport_error(exc,self.timeout,time.monotonic()-started,task,attempt+1)
@@ -117,13 +123,15 @@ class DemoWriter:
             return '离线演示：此处展示衔接审阅的位置，未进行真实内容检查。请人工核对时间、事件与人物变化。'
         if task == 'rewrite':
             return '风穿过旧城的窄巷，林舟握紧铜钥匙，终于迈出了那一步。'
-        if task == 'chapter':
+        if task in ('chapter','working_body','working_revision'):
             return f'第{number}章 旧城来信\n\n林舟沿着旧城的石阶向前。铜钥匙在掌心微微发热，他记得同伴的嘱托，没有贸然推门。\n\n门后传来三下敲击。他停住脚步，确认暗号后才低声回应。这一次，他要查清信件的来源。\n\n一张新地图从门缝递出，角落的徽记与钥匙上的刻痕完全一致。'
         return f'# {TASKS[task].split("，")[0]}\n\n目标：追查旧城来信。\n\n人物：林舟。\n\n冲突：信任与隐瞒。\n\n事件：发现铜钥匙与地图关联。\n\n结尾：门后传来熟悉的暗号。'
 
     async def structured(self, task, context, schema):
         await asyncio.sleep(0)
         from models.review import ReviewOutput
+        if schema is ReviewOutput and task=='working_review':
+            return ReviewOutput(dimensions={d:'checked' for d in ('planning','time','event','character','world','causality','handoff','coverage')},issues=[],insufficient=[],summary='离线流程演示，不代表真实质量检查',demo=True)
         if schema is ReviewOutput:
             return ReviewOutput(dimensions={d:'insufficient' for d in ('planning','time','event','character','world','causality','handoff','coverage')},issues=[],insufficient=['离线演示未执行真实检查'],summary='离线演示：展示报告与状态，不代表真实验收。',demo=True)
         if schema is ChapterPlan:

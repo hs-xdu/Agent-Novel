@@ -49,7 +49,8 @@ Get-ChildItem tests/Verify-*.ps1 | ForEach-Object { & $_.FullName }
 
 ## 文档
 
-- [V0.2 P3 技术实施方案（待确认，尚未实施）](docs/V0.2-P3技术实施方案.md)
+- [V0.2 P3 版本说明（连续章节创作）](docs/V0.2-P3版本说明.md)
+- [V0.2 P3 技术实施方案](docs/V0.2-P3技术实施方案.md)
 - [V0.2 P2 版本说明（分卷自动检查与有限修订）](docs/V0.2-P2版本说明.md)
 - [V0.2 P1 版本说明与后续发布约定](docs/V0.2-P1版本说明.md)
 - [V0.2 开发设计文档（第二版，待分阶段实施）](docs/V0.2开发设计文档.md)

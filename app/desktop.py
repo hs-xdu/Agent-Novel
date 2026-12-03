@@ -177,6 +177,7 @@ class Window(QMainWindow):
         self.new_title = QLineEdit(self); self.new_title.hide()
         button('新建小说', self.ask_project, top)
         self.api_button = button('大模型 API 设置', self.api_settings, top)
+        button('连续创作',self.open_creation_tasks,top)
         layout.addLayout(top)
         content=QHBoxLayout(); content.setSpacing(18); layout.addLayout(content,1)
         self.navigation=QListWidget(); self.navigation.setObjectName('navigation'); self.navigation.setFixedWidth(150)
@@ -330,6 +331,12 @@ class Window(QMainWindow):
         self.volume.valueChanged.connect(self.update_guidance)
         self.refresh_projects()
 
+    def open_creation_tasks(self):
+        if not self.state:return
+        from app.creation_task_panel import CreationTaskPanel
+        if getattr(self,'creation_panel',None) and self.creation_panel.isVisible():self.creation_panel.raise_();return
+        self.creation_panel=CreationTaskPanel(self);self.creation_panel.show()
+
     def update_planning_budget(self):
         if not self.state:return
         def preview(task, extra=None):
@@ -400,6 +407,7 @@ class Window(QMainWindow):
         result = self.guidance(overview=overview)
         action = next((a for a in result.actions if a.id == action_id), None)
         if not action or not action.enabled: return
+        if action_id == 'open_creation_tasks':self.open_creation_tasks();return
         if action_id == 'create_project': self.ask_project(); return
         if not self.state: return
         # Re-read the version before dispatch; never execute a stale recommendation.
@@ -508,6 +516,9 @@ class Window(QMainWindow):
         outcome={'message':message, 'status':'completed'}
         previous_candidates={c.candidate_id for c in self.state.incomplete_chapters.get(self.chapter_number,[])} if self.state else set()
         def completed(result):
+            if operation=='creation' and hasattr(result,'creation_tasks'):
+                task=result.creation_tasks.get(getattr(self,'creation_running_id',''))
+                if task:outcome['status']=task.status;outcome['message']='连续任务已到安全点，工作内容待审阅：'+task.reason
             if operation=='audit' and hasattr(result,'volume_review_runs'):
                 runs=[r for r in result.volume_review_runs.values() if r.key==self.runtime.key]
                 if runs and runs[-1].status=='stopped':outcome['status']='stopped';outcome['message']='分卷验收已在步骤边界停止，已保存内容保留。'
@@ -601,6 +612,7 @@ class Window(QMainWindow):
 
     def select_project(self):
         self.stash(); pid = self.projects.currentData()
+        if getattr(self,'creation_panel',None) and self.creation_panel.pid!=pid:self.creation_panel.close()
         self.runtime = RuntimeContext()
         self.state = self.repo.load(pid) if pid else None; self.recovery = {}
         if self.state:
@@ -896,6 +908,7 @@ class Window(QMainWindow):
 
     def closeEvent(self,event):
         if self.job:
+            if self.runtime.operation=='creation' and getattr(self,'creation_panel',None):self.creation_panel.control('pause')
             self.statusBar().showMessage('后台任务尚未结束，请等待后再关闭，避免丢失生成结果'); event.ignore(); return
         self.stash()
         if self.dirty:
