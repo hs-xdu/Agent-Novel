@@ -53,3 +53,18 @@ def test_p2_release_documents_migration_and_review_limits():
     content=(ROOT/'docs/V0.2-P2版本说明.md').read_text(encoding='utf-8')
     for term in ('v0.2.0-p2','v1','v2','备份','两轮','步骤边界','不调用真实模型','源代码'):
         assert term in content
+
+
+def test_p3_proposal_has_complete_numbered_scope_and_real_source_paths():
+    document=ROOT/'docs/V0.2-P3技术实施方案.md'
+    content=document.read_text(encoding='utf-8')
+    assert re.findall(r'^## (\d+)\. ',content,re.MULTILINE)==[str(i) for i in range(1,18)]
+    assert '待用户确认，尚未实施 P3 功能' in content
+    assert 'docs/V0.2-P3技术实施方案.md' in (ROOT/'README.md').read_text(encoding='utf-8')
+    # Baseline references must refer to real code; planned additions are explicitly separate.
+    baseline=content.split('## 2. ',1)[1].split('## 3. ',1)[0]
+    references=re.findall(r'`([a-zA-Z_][\w/]*\.py)`',baseline)
+    assert references
+    for path in references: assert (ROOT/path).is_file(),path
+    for topic in ('连续生成 3 章','正式视图','工作记忆','CURRENT','PromotionReceipt','unknown','每个实际请求尝试前','v1/v2 到 v3','pausing','分批采用','不重复发布相同步骤','v0.2.0-p3'):
+        assert topic in content,topic
