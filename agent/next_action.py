@@ -36,12 +36,14 @@ class NextActionResolver:
             add('edit_document', '编辑候选')
             add('review_plan', '审阅章节清单', [busy, '' if f['chapter_plan'] and s.selection.key.startswith('volume:') else '当前卷没有待采用章节清单'])
             add('open_chapters', '进入章节写作', [missing, '' if f['approved'] else '请先确认当前大纲'])
-            chosen = audit if s.selection.key.startswith('volume:') and f['text'].strip() and s.review in ('未检查','需重新检查','检查失败') else approve if f['text'].strip() else generate
+            chosen = audit if s.selection.key.startswith('volume:') and f['text'].strip() and s.review in ('未检查','需重新检查','检查失败','检查结果已过期','上次验收已中断','已停止，待重新检查','资料不足','存在待处理问题') else approve if f['text'].strip() else generate
+            details = add('show_volume_review', '查看问题与检查依据', [busy, '' if s.selection.key.startswith('volume:') else '仅适用于分卷大纲'])
             if s.content == '正式' and not s.modified:
                 if s.selection.key in ('settings','main','book_plan'):
                     target = {'settings':'main','main':'book_plan','book_plan':f'volume:{s.selection.volume}'}[s.selection.key]
                     chosen = add('open_prerequisite', '继续下一层规划', target=target)
-                else: chosen = actions[-1]
+                else: chosen = next(a for a in actions if a.id=='open_chapters')
+            if s.review in ('资料不足','存在待处理问题','问题已人工处理，待确认'): chosen = details
         if memory and (f['overview'] or s.selection.kind == 'chapter'): chosen = recover
         elif f['missing']: chosen = add('open_prerequisite', '去确认上级资料', target=f['missing'][0])
         elif f['overview']: chosen = open_target
@@ -61,6 +63,7 @@ class NextActionResolver:
             'open_target':'继续当前创作对象；已有章节不强制补建全书分卷规划。',
             'open_prerequisite':'转到对应资料，检查并确认后继续当前创作。',
             'open_chapters':'当前大纲已确认，可前往章节写作。',
+            'show_volume_review':'当前检查状态：'+s.review+'。请查看问题、资料覆盖和依据，处理后重新检查或说明理由后人工采用。',
         }
         reason = chosen.reason or reasons.get(chosen.id, '可继续当前操作。')
         if s.task == 'failed': reason = '上次操作失败，已保存内容保留。' + reason

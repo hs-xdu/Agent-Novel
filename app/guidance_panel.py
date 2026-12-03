@@ -20,7 +20,7 @@ class GuidancePanel(QFrame):
         s = result.snapshot
         extra = (' · 有未采用修改' if s.modified else '') + (' · 内容未完成' if s.incomplete else '')
         phase = ('正文审阅' if s.facts.get('text') else '章节规划') if s.selection.kind == 'chapter' else '故事规划'
-        self.state_label.setText(f'{s.label} · 阶段：{phase} · {s.content}{extra} · 检查：{s.review} · 记忆：{s.memory} · 任务：' + {'idle':'空闲','running':'运行中','completed':'本次操作已完成','failed':'本次操作失败'}.get(s.task,s.task))
+        self.state_label.setText(f'{s.label} · 阶段：{phase} · {s.content}{extra} · 检查：{s.review} · 记忆：{s.memory} · 任务：' + {'idle':'空闲','running':'运行中','completed':'本次操作已完成','failed':'本次操作失败','stopped':'已停止'}.get(s.task,s.task))
         self.reason.setText(result.reason + (' ' + '；'.join(s.warnings) if s.warnings else ''))
         self.action_id = result.primary.id
         self.primary.setText(result.primary.label); self.primary.setEnabled(result.primary.enabled)

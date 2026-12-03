@@ -11,6 +11,8 @@ from memory.planning import build_planning_context
 from models.domain import Chapter, Document, Memory, MemoryRecord, Project, Settings, State, OutlinePreferences, ChapterPlan
 from storage.repository import Repository, ConflictError
 from agent.status_reader import memory_rebuild_from
+from agent.review_policy import register_candidate, report_state
+from models.review import IssueDisposition
 from llm.errors import IncompleteGeneration
 from models.domain import IncompleteDraft
 
@@ -49,7 +51,7 @@ class NovelService:
         if not re.fullmatch(r'settings|main|(?:volume|outline):[1-9]\d*', key):
             raise ValueError('文档编号无效')
 
-    def save_document(self, pid, expected, key, text, approve=False):
+    def save_document(self, pid, expected, key, text, approve=False, adoption_reason=""):
         self._key(key)
         if not text.strip():
             raise ValueError('内容不能为空')
@@ -58,6 +60,13 @@ class NovelService:
         state = self._editable(pid, expected)
         doc = state.documents.setdefault(key, Document())
         if text != doc.draft: state.planning_reviews.pop(key, None)
+        if key.startswith('volume:'):
+            previous=state.volume_candidates.get(state.current_volume_candidates.get(key,''))
+            candidate=register_candidate(state,key,text,advice=previous.advice if previous else '',parameters=previous.parameters if previous else {})
+            if approve:
+                status=report_state(state,key,text)
+                # Historical callers retain explicit manual adoption; UI uses the guarded API below.
+                state.volume_adoptions[key]=dict(candidate_id=candidate.id,report_id=state.current_volume_reports.get(key,''),reason=adoption_reason or '通过原有手动确认入口采用，非 AI 验收通过',review_status=status)
         changed = approve and text != doc.approved
         doc.draft = text
         if approve:
@@ -113,6 +122,25 @@ class NovelService:
             state.planning_reviews[key] = report
             return self.repo.save(state, expected)
 
+    async def review_volume(self,pid,expected,key,text,max_rounds=2,progress=None,stop=None):
+        from agent.volume_review import VolumeReviewWorkflow
+        return await VolumeReviewWorkflow(self).run(pid,expected,key,text,max_rounds,progress,stop)
+
+    def dispose_volume_issue(self,pid,expected,report_id,issue_id,decision,reason):
+        state=self._editable(pid,expected)
+        report=state.volume_reports.get(report_id)
+        if not report or issue_id not in report.issue_ids or state.current_volume_reports.get(report.key)!=report_id: raise ValueError('问题与当前报告不匹配')
+        if report_state(state,report.key)=='检查结果已过期': raise ValueError('报告已过期，请先重新检查')
+        if not reason.strip():raise ValueError('请填写处理理由')
+        state.issue_dispositions.append(IssueDisposition(report_id=report_id,issue_id=issue_id,decision=decision,reason=reason.strip()))
+        return self.repo.save(state,expected)
+
+    def approve_volume(self,pid,expected,key,text,reason=''):
+        state=self._editable(pid,expected)
+        status=report_state(state,key,text)
+        if status!='未发现明显问题' and not reason.strip():raise ValueError('请填写人工采用理由；当前状态：'+status)
+        return self.save_document(pid,expected,key,text,True,reason)
+
     async def generate_document(self, pid, expected, key, idea='', target_words=None, detail=None):
         self._key(key)
         async with self.operation(pid):
@@ -164,6 +192,7 @@ class NovelService:
             result = (await self.writer.structured(task, context, Settings)).model_dump_json(indent=2) if task == 'settings' else await self.writer.text(task, context)
             state.planning_reviews.pop(key, None)
             state.documents.setdefault(key, Document()).draft = result
+            if task=='volume': register_candidate(state,key,result,'generated',idea,dict(target_words=preference.target_words,detail=preference.detail))
             return self.repo.save(state, expected)
 
     def begin_chapter(self,pid,expected,volume=None):

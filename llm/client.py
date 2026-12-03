@@ -55,6 +55,7 @@ class OpenAIWriter:
                     if schema:
                         instruction += '\n只输出 JSON，必须符合此 schema：' + json.dumps(schema.model_json_schema(), ensure_ascii=False)
                     arguments = dict(model=self.model, messages=[{'role': 'system', 'content': instruction}, {'role': 'user', 'content': context}])
+                    if task=='volume_review': arguments['max_tokens']=output_limit
                     if schema:
                         arguments['response_format'] = {'type': 'json_object'}
                     else:
@@ -122,6 +123,9 @@ class DemoWriter:
 
     async def structured(self, task, context, schema):
         await asyncio.sleep(0)
+        from models.review import ReviewOutput
+        if schema is ReviewOutput:
+            return ReviewOutput(dimensions={d:'insufficient' for d in ('planning','time','event','character','world','causality','handoff','coverage')},issues=[],insufficient=['离线演示未执行真实检查'],summary='离线演示：展示报告与状态，不代表真实验收。',demo=True)
         if schema is ChapterPlan:
             data=json.loads(context)
             return ChapterPlan(chapters=[dict(number=n,title=f'旧城线索{n}',goal='推进调查，发现新的线索') for n in range(data['first_number'],data['first_number']+data['count'])])

@@ -47,3 +47,9 @@ def test_p1_release_notes_cover_scope_validation_and_release_policy():
     for term in ("v0.2.0-p1", "8135d0a", "112", "源代码", "旧项目无需迁移", "GitHub Release", "预发布", "P2", "P5"):
         assert term in content
     assert "docs/V0.2-P1版本说明.md" in (ROOT / "README.md").read_text(encoding="utf-8")
+
+
+def test_p2_release_documents_migration_and_review_limits():
+    content=(ROOT/'docs/V0.2-P2版本说明.md').read_text(encoding='utf-8')
+    for term in ('v0.2.0-p2','v1','v2','备份','两轮','步骤边界','不调用真实模型','源代码'):
+        assert term in content

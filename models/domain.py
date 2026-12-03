@@ -138,8 +138,17 @@ class IncompleteDraft(Model):
     created_at: str = Field(default_factory=now)
 
 
+from models.review import VolumeCandidate, VolumeReviewReport, VolumeReviewRun, IssueDisposition
+
 class State(Model):
-    schema_version: Literal[1] = 1
+    schema_version: Literal[1, 2] = 2
+    volume_candidates: dict[str, VolumeCandidate] = Field(default_factory=dict)
+    volume_reports: dict[str, VolumeReviewReport] = Field(default_factory=dict)
+    volume_review_runs: dict[str, VolumeReviewRun] = Field(default_factory=dict)
+    current_volume_candidates: dict[str, str] = Field(default_factory=dict)
+    current_volume_reports: dict[str, str] = Field(default_factory=dict)
+    issue_dispositions: list[IssueDisposition] = Field(default_factory=list)
+    volume_adoptions: dict[str, dict] = Field(default_factory=dict)
     version: str = ''
     project: Project
     documents: dict[str, Document] = Field(default_factory=dict)

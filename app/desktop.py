@@ -1,5 +1,6 @@
 """拾光原生桌面入口，不运行 HTTP 服务。"""
 import asyncio
+import threading
 import inspect
 import json
 import logging
@@ -31,9 +32,12 @@ from models.guidance import Selection, RuntimeContext, EditorContext
 from agent.status_reader import StatusReader
 from agent.next_action import NextActionResolver
 from app.guidance_panel import GuidancePanel
+from app.volume_review_panel import VolumeReviewPanel
+from agent.review_policy import report_state
 
 
 class Job(QThread):
+    progress = Signal(str)
     succeeded = Signal(object)
     failed = Signal(object)
 
@@ -161,6 +165,7 @@ class Window(QMainWindow):
         self.settings = store.load()
         self.state = None; self.job = None; self.loading = False
         self.runtime = RuntimeContext()
+        self.review_stop = threading.Event()
         self.doc_key = 'settings'; self.chapter_number = 1
         self.recovery = {}; self.dirty = False
         self.setWindowTitle(APP_NAME); self.resize(1280, 900); self.setMinimumSize(1000, 720)
@@ -182,6 +187,8 @@ class Window(QMainWindow):
         self.journey=QLabel('准备故事 → 分卷规划 → 逐章写作 → 记忆同步'); self.journey.setObjectName('journey'); self.journey.setWordWrap(True); area.addWidget(self.journey)
         self.guidance_panel = GuidancePanel(); area.addWidget(self.guidance_panel)
         self.guidance_panel.requested.connect(self.execute_guidance)
+        self.stop_review_button=QPushButton("本步完成后停止验收"); area.addWidget(self.stop_review_button)
+        self.stop_review_button.hide();self.stop_review_button.clicked.connect(self.review_stop.set)
         self.tabs = QTabWidget(); self.tabs.tabBar().hide(); area.addWidget(self.tabs,1)
         self.navigation.currentRowChanged.connect(self.tabs.setCurrentIndex)
         self.tabs.currentChanged.connect(lambda index:(self.navigation.setCurrentRow(index),self.page_title.setText(self.tabs.tabText(index))))
@@ -233,9 +240,12 @@ class Window(QMainWindow):
         self.audit_budget=QLabel(); self.audit_budget.setWordWrap(True); editor_layout.addWidget(self.audit_budget)
         self.document = QPlainTextEdit(); self.document.setPlaceholderText('在左侧填写要求并生成，或直接编辑内容。'); editor_layout.addWidget(self.document,1)
         row = QHBoxLayout(); editor_layout.addLayout(row)
-        self.audit_button=button('检查衔接并保存候选',self.audit_current_volume,row)
+        self.audit_button=button('检查修订',self.audit_current_volume,row)
+        button('问题与历史',self.show_volume_review,row)
         self.document_count=QLabel('0 字符'); self.document_count.setObjectName('muted'); row.addWidget(self.document_count); row.addStretch()
         button('保存候选', lambda: self.save_document(False), row); button('确认生效', lambda: self.save_document(True), row)
+        self.auto_review=QComboBox();self.auto_review.addItems(['生成后自动检查并最多修订两轮','生成后只检查','仅生成候选'])
+        self.auto_review.setToolTip('分卷检查不会自动采用正式版本；可在步骤边界停止。');dl.addWidget(self.auto_review)
         self.planning_report=QPlainTextEdit(); self.planning_report.setReadOnly(True); self.planning_report.setMaximumHeight(150); self.planning_report.setPlaceholderText('检查时间倒退、重复事件与人物成长重置。AI 建议仍需人工核对。'); editor_layout.addWidget(self.planning_report)
         chapters = QWidget(); shell=QHBoxLayout(chapters); self.tabs.addTab(chapters, '章节写作')
         sidebar=QWidget(); sidebar.setMaximumWidth(215); sidebar.setMinimumWidth(175); side=QVBoxLayout(sidebar); shell.addWidget(sidebar)
@@ -335,8 +345,14 @@ class Window(QMainWindow):
             except (ValueError,KeyError):return '无法估算：请核对正式设定及预算配置。'
         self.roadmap_budget.setText(preview('roadmap'))
         self.audit_budget.setVisible(self.kind.currentData()=='volume')
-        if self.kind.currentData()=='volume':
-            self.audit_budget.setText('衔接检查：'+preview('audit',dict(key=self.doc_key,candidate=self.document.toPlainText())))
+        if self.kind.currentData()=='volume' and self.doc_key.startswith('volume:'):
+            from memory.review_context import build_review_context
+            from models.review import ReviewOutput
+            try:
+                context,_,coverage,_=build_review_context(self.state,self.doc_key,self.document.toPlainText(),validate=False)
+                cost=request_cost('volume_review',context,ReviewOutput);limit=input_budget()
+                self.audit_budget.setText(f'衔接检查（结构化）：预计输入 {cost:,} / 可用 {limit:,} tokens（含报告 schema）；' + ('超出预算；' if cost>limit else '') + '资料不足：'+'、'.join(coverage['missing'])+'。本地估算，未发送请求。')
+            except (ValueError,KeyError): self.audit_budget.setText('无法估算检查输入，请核对资料。')
 
     def guidance(self, overview=False, chapter=False):
         page = self.tabs.currentIndex()
@@ -403,7 +419,7 @@ class Window(QMainWindow):
             return
         callbacks = {'generate_outline':self.generate_chapter_outline, 'approve_outline':self.approve_guided_outline,
                      'generate_body':self.generate_chapter, 'finalize':self.finalize, 'begin_next':self.begin_next,
-                     'audit_volume':self.audit_current_volume, 'review_plan':self.review_plan,
+                     'audit_volume':self.audit_current_volume, 'review_plan':self.review_plan, 'show_volume_review':self.show_volume_review,
                      'generate_document':self.generate_roadmap if result.snapshot.selection.key == 'book_plan' else self.generate_document,
                      'approve_document':(lambda:self.save_roadmap(True)) if result.snapshot.selection.key == 'book_plan' else (lambda:self.save_document(True))}
         if action_id in callbacks: callbacks[action_id]()
@@ -439,12 +455,19 @@ class Window(QMainWindow):
         result=self.sync(lambda service:service.acknowledge_planning_review(self.state.project.project_id,self.state.version))
         if result:self.state=result;self.refresh()
 
+    def show_volume_review(self):
+        if self.state and self.doc_key.startswith('volume:') and not self.job:
+            VolumeReviewPanel(self,self.doc_key).exec()
+
     def audit_current_volume(self):
         if not self.state or self.kind.currentData()!='volume':return
         self.stash();pid,version,key,text=self.state.project.project_id,self.state.version,self.doc_key,self.document.toPlainText()
+        self.review_stop.clear()
+        rounds=0 if self.auto_review.currentIndex()==1 else 2
         def success(result):
+            self.recovery.get('documents',{}).pop(key,None)
             self.state=result;self.refresh()
-        self.submit(lambda service:service.audit_volume(pid,version,key,text),success,message='审阅建议已保存，请人工核对后再确认大纲。', operation='audit')
+        self.submit(lambda service:service.review_volume(pid,version,key,text,rounds,lambda message:self.job.progress.emit(message),self.review_stop.is_set),success,message='分卷检查已结束，请查看报告与问题后人工确认。',operation='audit')
 
     def edited(self):
         if not self.loading and self.state:
@@ -475,6 +498,9 @@ class Window(QMainWindow):
         self.stash()
         self.runtime = RuntimeContext('running', self.doc_key, operation)
         self.job = Job(self.repo,settings or self.settings,action,self)
+        self.stop_review_button.setVisible(operation=='audit')
+        self.job.progress.connect(self.statusBar().showMessage)
+        self.job.progress.connect(self.guidance_panel.reason.setText)
         self.update_guidance()
         for i in range(self.tabs.count()): self.tabs.widget(i).setEnabled(False)
         self.projects.setEnabled(False); self.api_button.setEnabled(False)
@@ -482,6 +508,9 @@ class Window(QMainWindow):
         outcome={'message':message, 'status':'completed'}
         previous_candidates={c.candidate_id for c in self.state.incomplete_chapters.get(self.chapter_number,[])} if self.state else set()
         def completed(result):
+            if operation=='audit' and hasattr(result,'volume_review_runs'):
+                runs=[r for r in result.volume_review_runs.values() if r.key==self.runtime.key]
+                if runs and runs[-1].status=='stopped':outcome['status']='stopped';outcome['message']='分卷验收已在步骤边界停止，已保存内容保留。'
             try:
                 if success: success(result)
                 else: self.refresh()
@@ -497,6 +526,7 @@ class Window(QMainWindow):
             outcome['status']='failed'
             outcome['message']='本次操作失败，已保存内容保留；请查看指引后重试。'
             if self.state:
+                if self.runtime.operation=='audit': self.recovery.get('documents',{}).pop(self.runtime.key,None)
                 self.refresh()
                 if any(c.candidate_id not in previous_candidates for c in self.state.incomplete_chapters.get(self.chapter_number,[])):
                     outcome['message']='生成未完成；已返回的部分正文另存为候选，请在正文审阅中查看。'
@@ -505,6 +535,7 @@ class Window(QMainWindow):
         self.job.failed.connect(failed)
         def finished():
             self.runtime = RuntimeContext(outcome['status'], self.runtime.key, self.runtime.operation)
+            self.stop_review_button.hide()
             self.job.deleteLater(); self.job = None
             for i in range(self.tabs.count()): self.tabs.widget(i).setEnabled(True)
             self.projects.setEnabled(True); self.api_button.setEnabled(True)
@@ -773,7 +804,11 @@ class Window(QMainWindow):
     def save_document(self, approve=False):
         if not self.state or (approve and not self.confirm('确认将当前文档设为正式版本？')): return
         self.stash()
-        result = self.sync(lambda s:s.save_document(self.state.project.project_id,self.state.version,self.doc_key,self.document.toPlainText(),approve))
+        reason=''
+        if approve and self.doc_key.startswith('volume:') and report_state(self.state,self.doc_key,self.document.toPlainText())!='未发现明显问题':
+            reason,ok=QInputDialog.getText(self,'人工采用','检查未形成当前有效的无问题结论；请输入人工采用理由：')
+            if not ok or not reason.strip():return
+        result = self.sync(lambda s:s.approve_volume(self.state.project.project_id,self.state.version,self.doc_key,self.document.toPlainText(),reason) if approve and self.doc_key.startswith('volume:') else s.save_document(self.state.project.project_id,self.state.version,self.doc_key,self.document.toPlainText(),approve))
         if result:
             if self.doc_key==f'outline:{self.chapter_number}':self.outline.setPlainText(self.document.toPlainText())
             self.recovery.get('documents',{}).pop(self.doc_key,None); self.state=result; self.dirty=True; self.stash(); self.refresh()
@@ -786,7 +821,13 @@ class Window(QMainWindow):
             self.recovery.get('documents',{}).pop(key,None)
             if key.startswith('outline:'):self.recovery.get('chapter_outlines',{}).pop(key.split(':')[1],None)
             self.state=result; self.refresh(); self.dirty=True; self.stash()
-        self.submit(lambda s:s.generate_document(pid,version,key,idea,words,detail),success,message='候选内容已生成并保存，请审阅后确认生效。')
+        review_mode=self.auto_review.currentIndex();self.review_stop.clear()
+        async def action(service):
+            result=await service.generate_document(pid,version,key,idea,words,detail)
+            if key.startswith('volume:') and review_mode!=2:
+                result=await service.review_volume(pid,result.version,key,result.documents[key].draft,0 if review_mode==1 else 2,lambda message:self.job.progress.emit(message),self.review_stop.is_set)
+            return result
+        self.submit(action,success,message='候选已保存；请查看检查结果并人工确认。',operation='audit' if key.startswith('volume:') and review_mode!=2 else '')
 
     def save_chapter(self):
         if not self.state: return None

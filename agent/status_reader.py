@@ -65,6 +65,15 @@ class StatusReader:
             if runtime.key == key and runtime.operation == 'audit':
                 if runtime.status == 'running': review = '检查中'
                 elif runtime.status == 'failed': review = '检查失败'
+        if key.startswith('volume:') and selection.kind == 'document' and key in state.current_volume_reports:
+            from agent.review_policy import report_state
+            review = report_state(state,key,draft)
+        runs=[r for r in state.volume_review_runs.values() if r.key==key]
+        if runs and selection.kind=='document':
+            latest=runs[-1]
+            if latest.status=='failed': review='检查失败'
+            elif latest.status=='stopped': review='已停止，待重新检查'
+            elif latest.status=='running': review='检查中' if runtime.status=='running' else '上次验收已中断'
         labels = {'settings':'基础设定', 'main':'全书大纲', 'book_plan':'全书分卷规划'}
         label = f'第{volume}卷 · 第{n}章' if selection.kind == 'chapter' else labels.get(key, key.replace('volume:', '分卷大纲 · 第').replace('outline:', '章节大纲 · 第'))
         warnings = []

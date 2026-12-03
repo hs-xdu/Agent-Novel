@@ -17,7 +17,8 @@ class Credentials:
 
 
 @pytest.fixture
-def window(qtbot, tmp_path):
+def window(qtbot, tmp_path, monkeypatch):
+    monkeypatch.setattr('app.desktop.QInputDialog.getText',lambda *args:('测试作者明确确认人工采用',True))
     store=SettingsStore(tmp_path,Credentials()); store.save(ModelSettings(mode='demo'))
     widget=Window(Repository(tmp_path/'projects'),store)
     qtbot.addWidget(widget); widget.show()

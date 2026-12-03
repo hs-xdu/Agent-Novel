@@ -7,6 +7,7 @@ from uuid import uuid4
 from filelock import FileLock, Timeout
 
 from models.domain import Project, State, now
+from storage.migrations import upgrade
 
 
 class ConflictError(ValueError):
@@ -44,7 +45,7 @@ class Repository:
         version = (path / 'CURRENT').read_text(encoding='utf-8').strip()
         if not re.fullmatch(r'[a-f0-9]{32}', version):
             raise ValueError('项目版本指针损坏')
-        state = State.model_validate_json((path / 'revisions' / version / 'state.json').read_text(encoding='utf-8'))
+        state = State.model_validate(upgrade(json.loads((path / 'revisions' / version / 'state.json').read_text(encoding='utf-8'))))
         if state.project.project_id != project_id or state.version != version:
             raise ValueError('快照标识不一致')
         return state
@@ -58,7 +59,7 @@ class Repository:
         return self.save(state, expected='')
 
     def save(self, state: State, expected: str) -> State:
-        state = State.model_validate(state.model_dump())
+        state = State.model_validate(upgrade(state.model_dump()))
         path = self.project_path(state.project.project_id)
         path.mkdir(exist_ok=True)
         with FileLock(str(path / '.write.lock')):
@@ -94,6 +95,7 @@ class Repository:
         write('outline/book_plan.md', state.book_plan.approved)
         write('drafts/book_plan.md', state.book_plan.draft)
         write('outline/reviews.json', state.planning_reviews)
+        write('reviews/volume_records.json', {k:state.model_dump()[k] for k in ('volume_candidates','volume_reports','volume_review_runs','issue_dispositions','volume_adoptions')})
         for key, doc in state.documents.items():
             if not re.fullmatch(r'settings|main|(?:volume|outline):[1-9]\d*', key):
                 raise ValueError('快照包含无效文档路径')
